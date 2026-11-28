@@ -54,3 +54,18 @@ test('boardHighlights summarises the board, and says so when it is off', async (
   assert.equal(off.running, false);
   assert.match(off.error, /ECONNREFUSED/);
 });
+
+test('a failed snapshot is not cached, so the next call retries', async () => {
+  let calls = 0;
+  const bad = async () => { calls++; return { ok: false, status: 500 }; };
+  await marketSnapshot(bad, 5_000_000);
+  const n = calls;
+  await marketSnapshot(bad, 5_000_100);
+  assert.ok(calls > n, 'retried straight away');
+});
+
+test('the 10-year yield change is in basis points (percentage points x 100)', async () => {
+  const q = await fetchQuote(SYMBOLS.find(s => s.id === 'us10y'), async () => ok(chart(4.936, 4.848)));
+  assert.equal(Math.round(q.changeBp * 10) / 10, 8.8);
+  assert.equal((await fetchQuote(SYMBOLS[0], async () => ok(chart(110, 100)))).changeBp, undefined, 'only yields carry bp');
+});

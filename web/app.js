@@ -23,7 +23,7 @@ function renderMarket(list) {
     t.append(el('div', 'n', q.name));
     if (q.error) { t.append(el('div', 'v flat', '—'), el('div', 'c flat', '받지 못함')); box.append(t); continue; }
     let v, c;
-    if (q.kind === 'yield') { v = `${num(q.price, 3)}%`; const bp = q.change * 100; c = `${sign(bp)}${Math.abs(bp).toFixed(1)}bp`; }
+    if (q.kind === 'yield') { v = `${num(q.price, 3)}%`; const bp = q.changeBp; c = `${sign(bp)}${Math.abs(bp).toFixed(1)}bp`; }
     else if (q.kind === 'fx') { v = num(q.price, 2); c = `${sign(q.change)}${num(Math.abs(q.change), 2)} (${pct(q.changePct)})`; }
     else { v = num(q.price, 2); c = pct(q.changePct); }
     t.append(el('div', 'v', v), el('div', `c ${dir(q.change)}`, c));
@@ -37,7 +37,7 @@ function boardRows(ul, rows) {
   for (const r of rows) {
     const li = el('li');
     li.append(el('span', 'name', r.name), el('span', `pct ${dir(r.changePct)}`, pct(r.changePct)));
-    const rv = r.rvol != null ? `상대거래량 ${r.rvol.toFixed(1)}배 · ` : '';
+    const rv = Number.isFinite(r.rvol) ? `상대거래량 ${r.rvol.toFixed(1)}배 · ` : '';
     li.append(el('span', 'meta', `${rv}확신 ${r.held}/${r.counted} · ${won(r.price)}원 · ${r.sector}`));
     ul.append(li);
   }
@@ -77,31 +77,50 @@ function renderVault(v) {
   else {
     if (v.git.changed > 0) box.append(el('div', 'alert', `볼트에 올리지 않은 변경 ${v.git.changed}개가 있습니다. 올리려면 Claude에게 "올려"라고 하세요.`));
     if (v.git.ahead > 0) box.append(el('div', 'alert', `푸시하지 않은 커밋 ${v.git.ahead}개가 있습니다.`));
-    if (!v.git.changed && !v.git.ahead) box.append(el('div', 'okline', '모두 올라가 있습니다'));
+    if (v.git.ahead === null) box.append(el('div', 'okline', 'GitHub 원격과 비교하지 못했습니다 (연결된 원격이 없습니다)'));
+    else if (!v.git.changed && !v.git.ahead) box.append(el('div', 'okline', '모두 올라가 있습니다'));
   }
 }
 
 let lastOk = 0;
+let failedAt = 0;
+let inflight = false;
+const timeout = ms => (AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);
 async function refresh() {
+  if (inflight) return;
+  inflight = true;
   try {
-    const r = await fetch('/api/hub', { cache: 'no-store' });
+    const r = await fetch('/api/hub', { cache: 'no-store', signal: timeout(20000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const d = await r.json();
-    lastOk = Date.now();
+    lastOk = Date.now(); failedAt = 0;
     $('chip-age').textContent = '방금 갱신';
     $('greeting').textContent = greeting(new Date(d.now));
     renderMarket(d.market); renderBoard(d.board); renderVault(d.vault);
     const cb = $('chip-board'); cb.textContent = d.board.running ? '보드 켜짐' : '보드 꺼짐'; cb.className = `chip ${d.board.running ? 'ok' : 'bad'}`;
     const cv = $('chip-vault'); cv.textContent = d.vault.found ? '볼트 연결됨' : '볼트 없음'; cv.className = `chip ${d.vault.found ? 'ok' : 'bad'}`;
   } catch (e) {
+    failedAt = Date.now();
     $('chip-age').textContent = '서버에 연결하지 못했습니다';
+  } finally {
+    inflight = false;
   }
 }
 setInterval(() => { if (!document.hidden) refresh(); }, 60000);
-setInterval(() => { if (lastOk) { const s = Math.round((Date.now() - lastOk) / 1000); $('chip-age').textContent = s < 5 ? '방금 갱신' : `${s}초 전 갱신`; } }, 5000);
+setInterval(() => {
+  if (failedAt) { $('chip-age').textContent = '서버에 연결하지 못했습니다'; return; } // stays until a refresh works again
+  if (lastOk) { const s = Math.round((Date.now() - lastOk) / 1000); $('chip-age').textContent = s < 5 ? '방금 갱신' : `${s}초 전 갱신`; }
+}, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastOk > 30000) refresh(); });
 
-const post = (path, body) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis': '1' }, body: JSON.stringify(body) }).then(async r => ({ ok: r.ok, body: await r.json().catch(() => ({})) }));
+const post = async (path, body) => {
+  try {
+    const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis': '1' }, body: JSON.stringify(body), signal: timeout(10000) });
+    return { ok: r.ok, body: await r.json().catch(() => ({})) };
+  } catch {
+    return { ok: false, body: { error: '서버에 연결하지 못했습니다. 허브가 켜져 있는지 확인하세요' } };
+  }
+};
 
 $('memo-form').addEventListener('submit', async e => {
   e.preventDefault();

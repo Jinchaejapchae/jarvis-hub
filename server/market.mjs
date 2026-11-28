@@ -30,7 +30,9 @@ export async function fetchQuote(def, fetchFn = fetch) {
     const r = await fetchFn(URL_OF(def.sym), { headers: { 'user-agent': 'Mozilla/5.0', accept: '*/*' }, signal: AbortSignal.timeout(6000) });
     if (!r.ok) return { ...def, error: `HTTP ${r.status}` };
     const q = parseChart(await r.json());
-    return q ? { ...def, ...q } : { ...def, error: '시세 형식을 읽지 못했습니다' };
+    if (!q) return { ...def, error: '시세 형식을 읽지 못했습니다' };
+    // a yield is quoted in percent; its day change is shown in basis points (1 bp = 0.01 percentage point)
+    return def.kind === 'yield' ? { ...def, ...q, changeBp: q.change * 100 } : { ...def, ...q };
   } catch (e) {
     return { ...def, error: e instanceof Error ? e.message : String(e) };
   }

@@ -26,30 +26,44 @@ APP="$(cd "$(dirname "$0")/../Resources/app" && pwd)"
 SUP="$HOME/Library/Application Support/Jarvis"
 PORT="\${PORT:-5290}"
 URL="http://localhost:$PORT"
-PIDFILE="$SUP/server.pid"
 LOG="$SUP/server.log"
+LOCK="$SUP/starting.lock"
 TITLE="자비스"
 mkdir -p "$SUP"
 
-running() { curl -s -o /dev/null --max-time 2 "$URL/api/hub"; }
+# "running" means: the hub itself answers (not just any server on this port), and it answers instantly
+running() { curl -sf --max-time 2 "$URL/api/ping" 2>/dev/null | grep -q '"jarvis-hub"'; }
 note() { osascript -e "display notification \\"$1\\" with title \\"$TITLE\\"" >/dev/null 2>&1; }
 
+# Stops only processes whose command line runs THIS app's server file (a pid file can go stale and name a stranger).
 stop_server() {
-  if [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null; then :; else pkill -f "$APP/server/index.mjs" 2>/dev/null; fi
-  rm -f "$PIDFILE"
+  local pid cmd n=0
+  for pid in $(pgrep -f "index.mjs" 2>/dev/null); do
+    cmd="$(ps -p "$pid" -o command= 2>/dev/null)"
+    case "$cmd" in *"$APP/server/index.mjs"*) kill "$pid" 2>/dev/null && n=$((n+1)) ;; esac
+  done
+  [ "$n" -gt 0 ]
 }
 
 if running; then
   CHOICE="$(osascript -e "button returned of (display dialog \\"자비스 허브가 켜져 있습니다.\\" buttons {\\"취소\\", \\"끄기\\", \\"열기\\"} default button \\"열기\\" with title \\"$TITLE\\")" 2>/dev/null)"
   case "$CHOICE" in
     열기) open "$URL" ;;
-    끄기) stop_server; note "자비스 허브를 껐습니다." ;;
+    끄기)
+      if stop_server; then sleep 1; running && note "아직 켜져 있습니다. 다시 시도해 보세요." || note "자비스 허브를 껐습니다."
+      else note "이 앱이 켠 허브가 아닙니다. 터미널에서 켠 것이면 터미널에서 끄세요."; fi ;;
   esac
   exit 0
 fi
 
+# a start already under way (double click): do nothing, the first one opens the page
+if [ -d "$LOCK" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$LOCK" 2>/dev/null; fi
+mkdir "$LOCK" 2>/dev/null || exit 0
+
 # everything slow happens in a detached worker, so the app itself ends right away
 (
+  set -o pipefail
+  trap 'rmdir "$LOCK" 2>/dev/null' EXIT
   NODE="\${JARVIS_NODE:-}"
   for c in "$SUP/node/bin/node" "$HOME/Library/Application Support/OrderFlowBoard/node/bin/node"; do
     [ -z "$NODE" ] && [ -x "$c" ] && NODE="$c"
@@ -58,7 +72,7 @@ fi
     case "$(uname -m)" in arm64) A=darwin-arm64;; *) A=darwin-x64;; esac
     note "처음 한 번만 Node를 받습니다 (약 45MB). 잠시만 기다려 주세요."
     mkdir -p "$SUP/node"
-    if ! curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-$A.tar.gz" | tar -xz -C "$SUP/node" --strip-components=1; then
+    if ! curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-$A.tar.gz" | tar -xz -C "$SUP/node" --strip-components=1 || [ ! -x "$SUP/node/bin/node" ]; then
       osascript -e "display dialog \\"Node를 받지 못했습니다. 인터넷 연결을 확인하고 다시 열어 주세요.\\" buttons {\\"확인\\"} with title \\"$TITLE\\"" >/dev/null 2>&1
       rm -rf "$SUP/node"; exit 1
     fi
@@ -66,7 +80,6 @@ fi
   fi
   export PORT
   nohup "$NODE" "$APP/server/index.mjs" >>"$LOG" 2>&1 </dev/null &
-  echo $! > "$PIDFILE"
   for i in $(seq 1 30); do
     if running; then open "$URL"; exit 0; fi
     sleep 1

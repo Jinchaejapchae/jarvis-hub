@@ -33,16 +33,25 @@ const json = (res, status, body, extra = {}) => {
   res.writeHead(status, { 'content-type': TYPES['.json'], 'cache-control': 'no-store', ...extra });
   res.end(JSON.stringify(body));
 };
+// Reads the body as bytes (a Korean character may be split across chunks); too big -> 413, the rest is drained.
 const readBody = (req, limit = 10_000) =>
   new Promise((ok, no) => {
-    let s = '';
+    const parts = [];
+    let size = 0;
+    let big = false;
     req.on('data', c => {
-      s += c;
-      if (s.length > limit) { no(Object.assign(new Error('요청이 너무 큽니다'), { status: 413 })); req.destroy(); }
+      size += c.length;
+      if (size > limit) big = true;
+      else parts.push(c);
     });
-    req.on('end', () => ok(s));
+    req.on('end', () => (big ? no(Object.assign(new Error('요청이 너무 큽니다'), { status: 413 })) : ok(Buffer.concat(parts).toString('utf8'))));
     req.on('error', no);
   });
+const parseObject = text => {
+  const v = JSON.parse(text || '{}');
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw Object.assign(new Error('요청 형식이 올바르지 않습니다'), { status: 400 });
+  return v;
+};
 
 /** Builds the request handler. `deps` lets tests replace the network and the clock. */
 export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now() } = {}) {
@@ -71,6 +80,8 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
       if (!hostOk(req.headers.host)) return json(res, 403, { error: 'localhost에서만 열 수 있습니다' });
       const url = new URL(req.url ?? '/', 'http://localhost');
 
+      // cheap and instant: lets the Mac app tell "the hub is running" from "some other server is on this port"
+      if (url.pathname === '/api/ping' && req.method === 'GET') return json(res, 200, { app: 'jarvis-hub' });
       if (url.pathname === '/api/hub' && req.method === 'GET') return json(res, 200, await hub());
 
       if (url.pathname === '/api/memo' && req.method === 'POST') {
@@ -78,14 +89,14 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
         const cfg = await readConfig(cfgFile);
         const vault = await findVault(cfg.vaultDir, env);
         if (!vault) return json(res, 409, { error: '볼트를 찾지 못했습니다. 설정에서 경로를 알려 주세요' });
-        const body = JSON.parse((await readBody(req)) || '{}');
+        const body = parseObject(await readBody(req));
         const file = await appendMemo(vault, body.text);
         return json(res, 200, { ok: true, file, note: '볼트에 썼습니다. 커밋과 푸시는 승인한 뒤에 합니다.' });
       }
 
       if (url.pathname === '/api/config' && req.method === 'POST') {
         if (req.headers['x-jarvis'] !== '1') return json(res, 403, { error: '허용되지 않은 요청입니다' });
-        const body = JSON.parse((await readBody(req)) || '{}');
+        const body = parseObject(await readBody(req));
         const cfg = await readConfig(cfgFile);
         if (typeof body.vaultDir === 'string' && body.vaultDir.trim()) {
           const dir = resolve(body.vaultDir.trim().replace(/^~(?=$|\/)/, homedir()));
@@ -103,12 +114,19 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
       if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: '지원하지 않는 요청입니다' });
       if (url.pathname.startsWith('/api/')) return json(res, 404, { error: '없는 주소입니다' });
 
-      let path = normalize(join(WEB, decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)));
+      let name;
+      try {
+        name = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+      } catch {
+        return json(res, 400, { error: '주소가 올바르지 않습니다' });
+      }
+      let path = normalize(join(WEB, name));
       if (path !== WEB && !path.startsWith(WEB + sep)) return json(res, 403, { error: 'Forbidden' });
       let data;
       try {
         data = await readFile(path);
       } catch {
+        if (extname(name)) return json(res, 404, { error: '없는 파일입니다' }); // /favicon.ico etc.
         path = join(WEB, 'index.html');
         data = await readFile(path);
       }

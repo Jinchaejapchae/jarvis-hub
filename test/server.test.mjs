@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/index.mjs';
@@ -94,7 +94,7 @@ test('config accepts only a real vault folder and a localhost board address', as
 test('static files are served and path traversal cannot reach other files', async t => {
   const s = await start(t);
   assert.match(await (await s.call('/')).text(), /자비스 허브/);
-  for (const p of ['/..%2f..%2fpackage.json', '/%2e%2e/%2e%2e/package.json', '/../package.json']) {
+  for (const p of ['/..%2fpackage.json', '/..%2f..%2fpackage.json', '/%2e%2e/package.json', '/%2e%2e/%2e%2e/package.json', '/../package.json', '/..%5cpackage.json']) {
     const r = await s.call(p);
     const text = await r.text();
     assert.ok(!text.includes('"name": "jarvis-hub"'), `${p} leaked package.json`);
@@ -106,4 +106,55 @@ test('unknown API paths and bad JSON give clean errors', async t => {
   assert.equal((await s.call('/api/nope')).status, 404);
   const r = await s.call('/api/memo', { method: 'POST', headers: { 'x-jarvis': '1', 'content-type': 'application/json' }, body: '{bad' });
   assert.equal(r.status, 400);
+});
+
+test('the vault folder is shown with ~ when it is under the home folder', async t => {
+  const old = process.env.HOME;
+  t.after(() => { process.env.HOME = old; });
+  const s = await start(t);
+  process.env.HOME = s.home;
+  const d = await (await s.call('/api/hub')).json();
+  assert.equal(d.vault.dir, '~/vault');
+});
+
+test('/api/ping is instant and names the app', async t => {
+  const s = await start(t);
+  assert.deepEqual(await (await s.call('/api/ping')).json(), { app: 'jarvis-hub' });
+});
+
+test('an oversized body gets 413, not a dropped connection', async t => {
+  const s = await start(t);
+  const r = await s.call('/api/memo', post({ text: 'a'.repeat(50_000) }, { 'x-jarvis': '1' }));
+  assert.equal(r.status, 413);
+});
+
+test('a memo split across network chunks keeps its Korean characters', async t => {
+  const s = await start(t);
+  const body = Buffer.from(JSON.stringify({ text: '한글메모테스트' }));
+  const cut = body.indexOf(Buffer.from('글')) + 1; // inside a 3-byte character
+  const { request } = await import('node:http');
+  const status = await new Promise(res => {
+    const q = request({ host: '127.0.0.1', port: s.port, path: '/api/memo', method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis': '1', 'content-length': body.length } }, r => { r.resume(); res(r.statusCode); });
+    q.write(body.subarray(0, cut));
+    setTimeout(() => { q.end(body.subarray(cut)); }, 50);
+  });
+  assert.equal(status, 200);
+  const day = (await readdir(join(s.vault, '05-Inbox')))[0];
+  assert.match(await readFile(join(s.vault, '05-Inbox', day), 'utf8'), /한글메모테스트/);
+});
+
+test('bad memo bodies give 400, never 500', async t => {
+  const s = await start(t);
+  const h = { 'x-jarvis': '1', 'content-type': 'application/json' };
+  for (const body of ['null', '[]', '"x"', '{"text":["a","b"]}', '{"text":{"a":1}}', '{"text":5}']) {
+    const r = await s.call('/api/memo', { method: 'POST', headers: h, body });
+    assert.equal(r.status, 400, body);
+  }
+});
+
+test('a malformed URL gives 400 and unknown files give 404 (only pages fall back to the app)', async t => {
+  const s = await start(t);
+  assert.equal((await s.call('/%E0%A4%A')).status, 400);
+  assert.equal((await s.call('/favicon.ico')).status, 404);
+  assert.equal((await s.call('/some/page')).status, 200);
 });

@@ -1,8 +1,8 @@
 // Reads the memory vault (markdown notes) and appends quick memos to its Inbox. Local files only.
-import { readdir, readFile, appendFile, stat, mkdir, writeFile } from 'node:fs/promises';
+import { readdir, readFile, appendFile, stat, lstat, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 
 export const candidateVaults = (env = process.env, home = homedir()) =>
   [
@@ -40,7 +40,8 @@ export const clean = s =>
 export function parseDaily(md) {
   const sections = {};
   let cur = null;
-  for (const line of md.split('\n')) {
+  // Windows line endings and a byte-order mark must not hide the headings
+  for (const line of md.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const m = /^##\s+(.+?)\s*$/.exec(line);
     if (m) {
       cur = m[1];
@@ -88,20 +89,47 @@ export const nextSteps = days => {
   return d ? { date: d.date, items: d.next } : null;
 };
 
+// GIT_OPTIONAL_LOCKS=0: reading the status must never take .git/index.lock (it could collide with a commit)
 const run = (cmd, args, timeout = 5000) =>
-  new Promise(res => execFile(cmd, args, { timeout }, (err, stdout) => res(err ? null : String(stdout))));
+  new Promise(res => execFile(cmd, args, { timeout, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }, (err, stdout) => res(err ? null : String(stdout))));
 
 /** How much of the vault is not on GitHub yet: changed files, and commits not pushed. */
 export async function gitState(vault) {
   const status = await run('git', ['-C', vault, 'status', '--porcelain', '--', '.']);
   if (status == null) return { available: false };
-  const ahead = await run('git', ['-C', vault, 'rev-list', '--count', '@{u}..HEAD']);
+  // only commits that touch the vault count (the repo around it holds other things too)
+  const ahead = await run('git', ['-C', vault, 'rev-list', '--count', '@{u}..HEAD', '--', '.']);
   const n = ahead == null ? null : Number(ahead.trim());
   return { available: true, changed: status.split('\n').filter(Boolean).length, ahead: Number.isFinite(n) ? n : null };
 }
 
-const SECRETISH = /(password|passwd|비밀번호|api[_ -]?key|secret|token|토큰|계좌|private key|\d{3,}-\d{2,}-\d{4,}|\d{10,})/i;
-export const looksSecret = text => SECRETISH.test(text);
+// Look-alike Cyrillic letters that could hide a keyword ("pаssword"), zero-width characters, full-width digits.
+const HOMOGLYPHS = { а: 'a', е: 'e', о: 'o', р: 'p', с: 'c', х: 'x', у: 'y', і: 'i', ѕ: 's', ԁ: 'd', ɡ: 'g' };
+const normalise = text =>
+  text
+    .normalize('NFKC')
+    .replace(/[​-‏⁠﻿­]/g, '')
+    .replace(/[а-яёіѕԁɡ]/gi, c => HOMOGLYPHS[c.toLowerCase()] ?? c);
+
+// Each rule names something that must never reach the vault. Rules need a value next to the keyword, so notes that merely
+// MENTION passwords, tokens or accounts ("비밀번호 바꾸기", "토큰 이코노미 공부") still go through.
+const SECRET_RULES = [
+  /(비밀번호|패스워드|password|passwd|passw0rd|passcode|비번|암호|\bpin\b|\bpw\b)\s*(은|는|이|가|:|=|-)\s*\S+/i,
+  /(api[_ -]?key|secret|token|토큰|시크릿|private[_ -]?key|access[_ -]?key)\s*[:=]\s*\S{6,}/i,
+  /\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,})/,
+  /\b[A-Fa-f0-9]{40,}\b/,
+  /계좌(번호)?\s*(은|는|이|가|:|=)?\s*[\d -]{8,}/,
+  /\b\d{2,6}[- ]\d{2,6}[- ]\d{3,8}\b/, // 110-123-456789, 110 123 456789
+  /\b(?:\d{4}[- ]){3}\d{4}\b/, // card numbers
+  /\d{10,}(?!\s*원)/, // long digit runs (account numbers); amounts followed by 원 are fine
+  /(\+82|\b0?1[016789])[-\s]?\d{3,4}[-\s]?\d{4}\b/, // phone numbers
+  /[\w.+-]+@[\w-]+\.[\w.-]+/, // e-mail addresses
+  /\d[\d,]*\s*주\s*(보유|매수|가지고)|평단|보유\s*(수량|금액|주식)/, // exact holdings
+];
+export const looksSecret = text => {
+  const t = normalise(String(text));
+  return SECRET_RULES.some(r => r.test(t));
+};
 
 const seoulParts = (d = new Date()) => {
   const f = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -111,21 +139,26 @@ const seoulParts = (d = new Date()) => {
 
 /** Appends one memo to the vault's 05-Inbox (a new file per day). The change is NOT committed: that waits for the owner. */
 export async function appendMemo(vault, text, now = new Date()) {
-  const t = String(text ?? '').trim();
+  if (typeof text !== 'string') throw Object.assign(new Error('메모는 글자여야 합니다'), { status: 400 });
+  const t = text.trim();
   if (!t) throw Object.assign(new Error('메모가 비어 있습니다'), { status: 400 });
   if (t.length > 2000) throw Object.assign(new Error('메모는 2000자까지 쓸 수 있습니다'), { status: 400 });
-  if (looksSecret(t)) throw Object.assign(new Error('비밀번호, 키, 토큰, 계좌번호 같은 내용은 볼트에 쓰지 않습니다'), { status: 400 });
+  if (looksSecret(t)) throw Object.assign(new Error('비밀번호, 키, 토큰, 계좌번호, 보유 수량 같은 내용은 볼트에 쓰지 않습니다'), { status: 400 });
   const { date, time } = seoulParts(now);
   const dir = join(vault, '05-Inbox');
   await mkdir(dir, { recursive: true });
+  // Never write outside the vault: the inbox (or the file) must not be a link that points somewhere else.
+  const realVault = await realpath(vault);
+  if (!(await realpath(dir)).startsWith(realVault + sep)) throw Object.assign(new Error('05-Inbox가 볼트 밖을 가리킵니다'), { status: 409 });
   const file = join(dir, `메모-${date}.md`);
-  let exists = true;
+  let info = null;
   try {
-    await stat(file);
+    info = await lstat(file);
   } catch {
-    exists = false;
+    /* new day: no file yet */
   }
-  if (!exists) await writeFile(file, `# 메모 ${date}\n\n`);
+  if (info?.isSymbolicLink()) throw Object.assign(new Error('메모 파일이 링크입니다'), { status: 409 });
+  if (!info) await writeFile(file, `# 메모 ${date}\n\n`, { flag: 'wx' });
   await appendFile(file, `- ${time} ${t.replace(/\r?\n/g, '\n  ')}\n`);
   return `05-Inbox/메모-${date}.md`;
 }
