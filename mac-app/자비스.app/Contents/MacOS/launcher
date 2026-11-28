@@ -57,7 +57,9 @@ mkdir "$LOCK" 2>/dev/null || exit 0
     NODE="$SUP/node/bin/node"
   fi
   export PORT
-  nohup "$NODE" "$APP/server/index.mjs" >>"$LOG" 2>&1 </dev/null &
+  # Start the server in a NEW session (node's detached option calls setsid). Otherwise it stays in this app's process
+  # group and the system may end it together with the app when the app finishes.
+  "$NODE" -e 'const {spawn}=require("node:child_process"),fs=require("node:fs");const out=fs.openSync(process.argv[2],"a");spawn(process.execPath,[process.argv[1]],{detached:true,stdio:["ignore",out,out]}).unref();' "$APP/server/index.mjs" "$LOG"
   for i in $(seq 1 30); do
     if running; then open "$URL"; exit 0; fi
     sleep 1
