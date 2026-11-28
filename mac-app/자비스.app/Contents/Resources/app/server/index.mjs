@@ -1,0 +1,130 @@
+// 자비스 허브: one local page that gathers the market, the board, and the vault's to-dos.
+// Everything stays on this computer. The server listens on 127.0.0.1 only.
+import { createServer } from 'node:http';
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { boardHighlights } from './board.mjs';
+import { marketSnapshot } from './market.mjs';
+import { appendMemo, findVault, gitState, isVault, nextSteps, recentDaily } from './vault.mjs';
+
+const HERE = import.meta.dirname;
+const WEB = resolve(HERE, '..', 'web');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json; charset=utf-8' };
+
+export const configPath = (env = process.env) =>
+  env.JARVIS_CONFIG ?? join(env.JARVIS_HOME ?? (process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support', 'Jarvis') : join(homedir(), '.jarvis')), 'config.json');
+
+async function readConfig(file) {
+  try {
+    const c = JSON.parse(await readFile(file, 'utf8'));
+    return typeof c === 'object' && c ? c : {};
+  } catch {
+    return {};
+  }
+}
+async function writeConfig(file, c) {
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify(c, null, 2));
+}
+
+const tilde = p => (p && p.startsWith(homedir()) ? `~${p.slice(homedir().length)}` : p);
+const json = (res, status, body, extra = {}) => {
+  res.writeHead(status, { 'content-type': TYPES['.json'], 'cache-control': 'no-store', ...extra });
+  res.end(JSON.stringify(body));
+};
+const readBody = (req, limit = 10_000) =>
+  new Promise((ok, no) => {
+    let s = '';
+    req.on('data', c => {
+      s += c;
+      if (s.length > limit) { no(Object.assign(new Error('요청이 너무 큽니다'), { status: 413 })); req.destroy(); }
+    });
+    req.on('end', () => ok(s));
+    req.on('error', no);
+  });
+
+/** Builds the request handler. `deps` lets tests replace the network and the clock. */
+export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now() } = {}) {
+  const cfgFile = configPath(env);
+  const hostOk = host => !!host && [`localhost:${port}`, `127.0.0.1:${port}`].includes(host);
+
+  async function hub() {
+    const cfg = await readConfig(cfgFile);
+    const vault = await findVault(cfg.vaultDir, env);
+    const boardUrl = (cfg.boardUrl || env.JARVIS_BOARD || 'http://localhost:5199').replace(/\/$/, '');
+    const [market, board, vaultInfo] = await Promise.all([
+      marketSnapshot(fetchFn, now()),
+      boardHighlights(boardUrl, fetchFn),
+      (async () => {
+        if (!vault) return { found: false };
+        const days = await recentDaily(vault, 3);
+        return { found: true, dir: tilde(vault), recent: days, next: nextSteps(days), git: await gitState(vault) };
+      })(),
+    ]);
+    return { now: now(), market, board: { url: boardUrl, ...board }, vault: vaultInfo };
+  }
+
+  return async function handle(req, res) {
+    try {
+      // Only this computer's own page may talk to the server (blocks other sites and DNS-rebinding tricks).
+      if (!hostOk(req.headers.host)) return json(res, 403, { error: 'localhost에서만 열 수 있습니다' });
+      const url = new URL(req.url ?? '/', 'http://localhost');
+
+      if (url.pathname === '/api/hub' && req.method === 'GET') return json(res, 200, await hub());
+
+      if (url.pathname === '/api/memo' && req.method === 'POST') {
+        if (req.headers['x-jarvis'] !== '1') return json(res, 403, { error: '허용되지 않은 요청입니다' });
+        const cfg = await readConfig(cfgFile);
+        const vault = await findVault(cfg.vaultDir, env);
+        if (!vault) return json(res, 409, { error: '볼트를 찾지 못했습니다. 설정에서 경로를 알려 주세요' });
+        const body = JSON.parse((await readBody(req)) || '{}');
+        const file = await appendMemo(vault, body.text);
+        return json(res, 200, { ok: true, file, note: '볼트에 썼습니다. 커밋과 푸시는 승인한 뒤에 합니다.' });
+      }
+
+      if (url.pathname === '/api/config' && req.method === 'POST') {
+        if (req.headers['x-jarvis'] !== '1') return json(res, 403, { error: '허용되지 않은 요청입니다' });
+        const body = JSON.parse((await readBody(req)) || '{}');
+        const cfg = await readConfig(cfgFile);
+        if (typeof body.vaultDir === 'string' && body.vaultDir.trim()) {
+          const dir = resolve(body.vaultDir.trim().replace(/^~(?=$|\/)/, homedir()));
+          if (!(await isVault(dir))) return json(res, 400, { error: '그 폴더에 00-Index.md가 없습니다. 볼트(vault) 폴더를 알려 주세요' });
+          cfg.vaultDir = dir;
+        }
+        if (typeof body.boardUrl === 'string' && body.boardUrl.trim()) {
+          if (!/^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}\/?$/.test(body.boardUrl.trim())) return json(res, 400, { error: '보드 주소는 http://localhost:포트 형식이어야 합니다' });
+          cfg.boardUrl = body.boardUrl.trim();
+        }
+        await writeConfig(cfgFile, cfg);
+        return json(res, 200, { ok: true });
+      }
+
+      if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: '지원하지 않는 요청입니다' });
+      if (url.pathname.startsWith('/api/')) return json(res, 404, { error: '없는 주소입니다' });
+
+      let path = normalize(join(WEB, decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)));
+      if (path !== WEB && !path.startsWith(WEB + sep)) return json(res, 403, { error: 'Forbidden' });
+      let data;
+      try {
+        data = await readFile(path);
+      } catch {
+        path = join(WEB, 'index.html');
+        data = await readFile(path);
+      }
+      res.writeHead(200, { 'content-type': TYPES[extname(path)] ?? 'application/octet-stream', 'cache-control': 'no-store' });
+      res.end(req.method === 'HEAD' ? undefined : data);
+    } catch (e) {
+      const status = e?.status ?? (e instanceof SyntaxError ? 400 : 500);
+      json(res, status, { error: status === 500 ? '문제가 생겼습니다. server.log를 확인하세요' : e.message });
+      if (status === 500) console.error(e);
+    }
+  };
+}
+
+if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('server/index.mjs') || process.argv[1]?.endsWith('server.mjs')) {
+  const port = Number(process.env.PORT ?? 5290);
+  const server = createServer(createApp({ port }));
+  server.listen(port, '127.0.0.1', () => console.log(`자비스 허브  →  http://localhost:${port}`));
+  server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? `포트 ${port}이(가) 이미 사용 중입니다` : e); process.exit(1); });
+}

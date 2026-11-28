@@ -1,0 +1,4 @@
+node_modules
+.DS_Store
+*.log
+# the Mac app is committed on purpose

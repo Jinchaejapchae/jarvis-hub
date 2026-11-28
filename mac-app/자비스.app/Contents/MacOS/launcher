@@ -1,0 +1,54 @@
+#!/bin/bash
+APP="$(cd "$(dirname "$0")/../Resources/app" && pwd)"
+SUP="$HOME/Library/Application Support/Jarvis"
+PORT="${PORT:-5290}"
+URL="http://localhost:$PORT"
+PIDFILE="$SUP/server.pid"
+LOG="$SUP/server.log"
+TITLE="자비스"
+mkdir -p "$SUP"
+
+running() { curl -s -o /dev/null --max-time 2 "$URL/api/hub"; }
+note() { osascript -e "display notification \"$1\" with title \"$TITLE\"" >/dev/null 2>&1; }
+
+stop_server() {
+  if [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null; then :; else pkill -f "$APP/server/index.mjs" 2>/dev/null; fi
+  rm -f "$PIDFILE"
+}
+
+if running; then
+  CHOICE="$(osascript -e "button returned of (display dialog \"자비스 허브가 켜져 있습니다.\" buttons {\"취소\", \"끄기\", \"열기\"} default button \"열기\" with title \"$TITLE\")" 2>/dev/null)"
+  case "$CHOICE" in
+    열기) open "$URL" ;;
+    끄기) stop_server; note "자비스 허브를 껐습니다." ;;
+  esac
+  exit 0
+fi
+
+# everything slow happens in a detached worker, so the app itself ends right away
+(
+  NODE="${JARVIS_NODE:-}"
+  for c in "$SUP/node/bin/node" "$HOME/Library/Application Support/OrderFlowBoard/node/bin/node"; do
+    [ -z "$NODE" ] && [ -x "$c" ] && NODE="$c"
+  done
+  if [ -z "$NODE" ]; then
+    case "$(uname -m)" in arm64) A=darwin-arm64;; *) A=darwin-x64;; esac
+    note "처음 한 번만 Node를 받습니다 (약 45MB). 잠시만 기다려 주세요."
+    mkdir -p "$SUP/node"
+    if ! curl -fsSL "https://nodejs.org/dist/v22.12.0/node-v22.12.0-$A.tar.gz" | tar -xz -C "$SUP/node" --strip-components=1; then
+      osascript -e "display dialog \"Node를 받지 못했습니다. 인터넷 연결을 확인하고 다시 열어 주세요.\" buttons {\"확인\"} with title \"$TITLE\"" >/dev/null 2>&1
+      rm -rf "$SUP/node"; exit 1
+    fi
+    NODE="$SUP/node/bin/node"
+  fi
+  export PORT
+  nohup "$NODE" "$APP/server/index.mjs" >>"$LOG" 2>&1 </dev/null &
+  echo $! > "$PIDFILE"
+  for i in $(seq 1 30); do
+    if running; then open "$URL"; exit 0; fi
+    sleep 1
+  done
+  note "자비스 허브가 켜지지 않았습니다. server.log를 확인하세요."
+) >/dev/null 2>&1 </dev/null &
+disown
+exit 0

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1c2757"/><stop offset="1" stop-color="#0a0f22"/></linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.14"/><stop offset="0.5" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <radialGradient id="core" cx="0.5" cy="0.45" r="0.6"><stop offset="0" stop-color="#e6fbff"/><stop offset="0.55" stop-color="#6fdcff"/><stop offset="1" stop-color="#2f8cff"/></radialGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="14"/></filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#shine)"/>
+  <g transform="rotate(-70 512 512)" fill="none" stroke-linecap="round">
+    <circle cx="512" cy="512" r="290" stroke="#4fd1ff" stroke-opacity="0.45" stroke-width="40" stroke-dasharray="1180 642" filter="url(#glow)"/>
+    <circle cx="512" cy="512" r="290" stroke="#4fd1ff" stroke-width="30" stroke-dasharray="1180 642"/>
+  </g>
+  <g transform="rotate(110 512 512)" fill="none" stroke-linecap="round">
+    <circle cx="512" cy="512" r="190" stroke="#8aa9ff" stroke-width="28" stroke-dasharray="720 474"/>
+  </g>
+  <circle cx="512" cy="512" r="96" fill="#4fd1ff" opacity="0.5" filter="url(#glow)"/>
+  <circle cx="512" cy="512" r="74" fill="url(#core)"/>
+</svg>

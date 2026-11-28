@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>자비스 허브</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>자비스 <span class="sub">허브</span></h1>
+      <p id="greeting" class="muted"></p>
+    </div>
+    <div class="chips">
+      <span id="chip-board" class="chip">보드 …</span>
+      <span id="chip-vault" class="chip">볼트 …</span>
+      <span id="chip-age" class="chip ghost">…</span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card wide" aria-labelledby="t-market">
+      <h2 id="t-market">시장 한눈에 <span class="hint">빨강 상승 · 파랑 하락 (한국식). 야후 시세라 지연될 수 있습니다.</span></h2>
+      <div id="market" class="tiles"></div>
+    </section>
+
+    <section class="card wide" aria-labelledby="t-board">
+      <h2 id="t-board">보드 하이라이트 <span id="board-meta" class="hint"></span></h2>
+      <div id="board-off" class="empty" hidden></div>
+      <div id="board" class="two">
+        <div><h3 class="up">거래량 실린 상승</h3><ul id="board-up" class="rows"></ul></div>
+        <div><h3 class="down">거래량 실린 하락</h3><ul id="board-down" class="rows"></ul></div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="t-next">
+      <h2 id="t-next">내일 이어서 <span id="next-date" class="hint"></span></h2>
+      <ul id="next" class="todo"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="t-recent">
+      <h2 id="t-recent">최근 기록</h2>
+      <div id="recent"></div>
+    </section>
+
+    <section class="card" aria-labelledby="t-vault">
+      <h2 id="t-vault">볼트 상태</h2>
+      <div id="vault"></div>
+    </section>
+
+    <section class="card" aria-labelledby="t-memo">
+      <h2 id="t-memo">메모 남기기</h2>
+      <form id="memo-form">
+        <textarea id="memo" rows="3" maxlength="2000" placeholder="떠오른 생각을 적으세요. 볼트의 05-Inbox에 저장됩니다."></textarea>
+        <p class="hint">비밀번호, 키, 계좌번호는 쓰지 마세요. 저장만 하고, 올리는 것은 승인한 뒤에 합니다.</p>
+        <button type="submit">저장</button> <span id="memo-msg" class="muted" role="status"></span>
+      </form>
+    </section>
+
+    <section class="card wide">
+      <details id="settings">
+        <summary>설정</summary>
+        <form id="cfg-form" class="cfg">
+          <label>볼트 폴더 <input id="cfg-vault" placeholder="예: ~/claude-config/vault" /></label>
+          <label>보드 주소 <input id="cfg-board" placeholder="http://localhost:5199" /></label>
+          <button type="submit">저장</button> <span id="cfg-msg" class="muted" role="status"></span>
+        </form>
+      </details>
+    </section>
+  </main>
+  <footer class="muted foot">자비스 허브 · 이 컴퓨터 안에서만 동작합니다 · 참고용이며 투자 권유가 아닙니다</footer>
+  <script src="app.js"></script>
+</body>
+</html>

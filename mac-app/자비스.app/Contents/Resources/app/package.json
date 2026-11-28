@@ -1,0 +1,13 @@
+{
+  "name": "jarvis-hub",
+  "version": "1.0.0",
+  "description": "자비스 허브: 시장, 보드, 볼트의 오늘 할 일을 한 화면에 모으는 개인용 로컬 앱",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
+    "make:mac": "node scripts/make-mac-app.mjs"
+  }
+}
