@@ -12,12 +12,13 @@ mkdir -p "$SUP"
 running() { curl -sf --max-time 2 "$URL/api/ping" 2>/dev/null | grep -q '"jarvis-hub"'; }
 note() { osascript -e "display notification \"$1\" with title \"$TITLE\"" >/dev/null 2>&1; }
 
-# Stops only processes whose command line runs THIS app's server file (a pid file can go stale and name a stranger).
+# Stops only processes that run a hub app's server file. A pid file can go stale and name a stranger, so none is used.
+# The test uses the ASCII tail of the path: from Finder there is no UTF-8 locale and ps prints Korean letters as "?".
 stop_server() {
   local pid cmd n=0
   for pid in $(pgrep -f "index.mjs" 2>/dev/null); do
-    cmd="$(ps -p "$pid" -o command= 2>/dev/null)"
-    case "$cmd" in *"$APP/server/index.mjs"*) kill "$pid" 2>/dev/null && n=$((n+1)) ;; esac
+    cmd="$(ps -ww -p "$pid" -o command= 2>/dev/null)"
+    case "$cmd" in */Contents/Resources/app/server/index.mjs*) kill "$pid" 2>/dev/null && n=$((n+1)) ;; esac
   done
   [ "$n" -gt 0 ]
 }
