@@ -16,6 +16,9 @@ const KEEP_DAYS = 8; // older transcripts are not read
 const WORKING_MAX_AGE = 15 * 60_000; // a turn with no activity for longer than this is "stalled", not "working"
 const isSynthetic = m => !m || m.startsWith('<');
 
+// Whitespace around the colon must not matter: a format change that only adds spaces would otherwise silently empty the page.
+const WANTED = /"type"\s*:\s*"(?:assistant|user|cost-state)"|"quotaLimits"/;
+
 export const hourKey = ts => Math.floor(ts / HOUR);
 
 /** Fresh per-file state. `partial` holds a last line that was cut off in the middle (the file is still being written). */
@@ -42,8 +45,7 @@ export function ingest(state, text) {
   for (const line of data.slice(0, cut).split('\n')) {
     if (!line) continue;
     // cheap pre-filter: only these line kinds matter, so most of a big transcript is never parsed
-    const wanted = line.includes('"type":"assistant"') || line.includes('"type":"user"') || line.includes('"type":"cost-state"') || line.includes('"quotaLimits"');
-    if (!wanted) continue;
+    if (!WANTED.test(line)) continue;
     let o;
     try { o = JSON.parse(line); } catch { continue; }
     const ts = Date.parse(o.timestamp ?? '');

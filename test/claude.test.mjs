@@ -157,3 +157,15 @@ test('readQuota takes the newest file that has limits, and is empty when there i
   assert.equal(await readQuota('/s', NOW, { list: async () => { throw new Error('no folder'); } }), null);
   assert.equal(await readQuota('/s', NOW, { list: async () => ['c.json'], read: async () => files['c.json'] }), null);
 });
+
+test('JSON with spaces after the colons (another writer, another version) is read just the same', () => {
+  const spaced = o => JSON.stringify(o, null, 0).replace(/":/g, '": ').replace(/,"/g, ', "');
+  const st = ingest(newFileState('p', 'x'), lines(
+    spaced({ type: 'user', timestamp: iso(NOW - 40_000), sessionId: 's', cwd: '/a/b/demo', message: { role: 'user', content: SECRET } }),
+    spaced({ type: 'assistant', timestamp: iso(NOW - 30_000), sessionId: 's', cwd: '/a/b/demo', message: { model: 'claude-opus-5-5', stop_reason: 'tool_use', usage: { input_tokens: 5, output_tokens: 7 } } }),
+    spaced({ type: 'cost-state', totalCostUSD: 2 }),
+  ));
+  const s = summarize([st], NOW);
+  assert.deepEqual([s.sessions[0].project, s.sessions[0].model, s.sessions[0].state, s.sessions[0].costUsd], ['demo', 'claude-opus-5-5', 'working', 2]);
+  assert.equal(s.windows.h5[0].output, 7);
+});
