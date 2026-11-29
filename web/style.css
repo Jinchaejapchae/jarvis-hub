@@ -76,8 +76,19 @@ summary { cursor: pointer; font-weight: 600; }
 .tab.on { background: var(--accent); color: var(--card); }
 @media (prefers-color-scheme: dark) { .tab.on { color: #10142a; } }
 .linkbtn { background: none; color: var(--down); padding: 0 0 0 8px; font-size: 12px; font-weight: 400; text-decoration: underline; }
-.boardview { max-width: 1400px; margin: 8px auto 20px; padding: 0 20px; }
-.boardbar { display: flex; justify-content: space-between; align-items: center; padding: 6px 2px; font-size: 13px; }
-.boardbar a { color: var(--down); }
-#boardframe { width: 100%; height: calc(100vh - 210px); min-height: 520px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
+/* the board tab is for the board: the title and footer go away, the tab row is the only bar, the board gets the rest of the window */
+:root { --ui: 1.15; --bz: 1; --bar: 62px; }
+.top, #view-home, .foot { zoom: var(--ui); }
+.tabs { align-items: center; flex-wrap: wrap; }
+.tools { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 14px; flex-wrap: wrap; }
+.tools a { color: var(--down); }
+.zoom { display: inline-flex; align-items: center; gap: 4px; }
+.zoom button { background: var(--chip); color: var(--ink); border-radius: 999px; padding: 4px 14px; font-size: 15px; min-width: 44px; }
+.zoom button:hover { background: var(--accent); color: var(--card); }
+body.on-board .top, body.on-board .foot { display: none; }
+body.on-board .tabs { max-width: none; padding: 8px 12px 0; }
+.boardview { max-width: none; margin: 6px 0 0; padding: 0 12px 8px; }
+.boardstage { height: max(420px, calc(100dvh - var(--bar))); overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+#boardframe { width: calc(100% / var(--bz)); height: calc(max(420px, 100dvh - var(--bar)) / var(--bz)); transform: scale(var(--bz)); transform-origin: 0 0; border: 0; display: block; }
+#boardframe[hidden] { display: none; }
 .foot { max-width: 1100px; margin: 0 auto; padding: 4px 20px 30px; font-size: 12px; }

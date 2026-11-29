@@ -23,15 +23,25 @@
   <nav class="tabs" aria-label="화면">
     <button type="button" id="tab-home" class="tab on" aria-selected="true">홈</button>
     <button type="button" id="tab-board" class="tab" aria-selected="false">오더플로우 보드</button>
+    <div class="tools">
+      <span id="boardview-status" class="muted"></span>
+      <span id="zoom-board" class="zoom" hidden>
+        <button type="button" id="bz-out" aria-label="보드 줄이기">−</button>
+        <button type="button" id="bz-reset" title="100%로 되돌리기">100%</button>
+        <button type="button" id="bz-in" aria-label="보드 키우기">+</button>
+      </span>
+      <span id="zoom-ui" class="zoom">
+        <span class="muted">글씨</span>
+        <button type="button" id="uz-out" aria-label="글씨 줄이기">가−</button>
+        <button type="button" id="uz-in" aria-label="글씨 키우기">가+</button>
+      </span>
+      <a id="boardview-open" href="#" target="_blank" rel="noopener" hidden>새 탭</a>
+    </div>
   </nav>
 
   <section id="view-board" class="boardview" hidden aria-label="오더플로우 보드">
-    <div class="boardbar">
-      <span id="boardview-status" class="muted"></span>
-      <a id="boardview-open" href="#" target="_blank" rel="noopener">새 탭에서 열기</a>
-    </div>
     <p id="boardview-msg" class="empty" hidden></p>
-    <iframe id="boardframe" title="오더플로우 보드" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups" hidden></iframe>
+    <div class="boardstage"><iframe id="boardframe" title="오더플로우 보드" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups" hidden></iframe></div>
   </section>
 
   <main class="grid" id="view-home">
