@@ -160,7 +160,7 @@ function show(v) {
   $('view-home').hidden = board; $('view-board').hidden = !board;
   for (const [id, on] of [['tab-home', !board], ['tab-board', board]]) { $(id).classList.toggle('on', on); $(id).setAttribute('aria-selected', String(on)); }
   document.body.classList.toggle('on-board', board);
-  $('zoom-board').hidden = !board; $('zoom-ui').hidden = board; $('boardview-open').hidden = !board;
+  $('zoom-ui').hidden = board; $('boardview-open').hidden = !board;
   history.replaceState(null, '', board ? '#board' : location.pathname);
   syncBoardView();
 }
@@ -177,23 +177,18 @@ function syncBoardView() {
     if (['managed', 'external'].includes(boardInfo.mode)) setTimeout(() => { if (view === 'board' && !boardInfo.running) refresh(); }, 3000); // keep looking while it starts
   }
 }
-// ---- sizes: the board has its own zoom (the page is scaled, so even small print in it gets big), the home page has a text size ----
-const SIZES = { bz: { key: 'jarvis.boardZoom', css: '--bz', min: 0.7, max: 2.5, step: 0.1, dflt: 1 }, uz: { key: 'jarvis.uiZoom', css: '--ui', min: 1, max: 1.9, step: 0.1, dflt: 1.15 } };
-const size = { bz: SIZES.bz.dflt, uz: SIZES.uz.dflt };
-for (const [k, c] of Object.entries(SIZES)) { try { const v = Number(localStorage.getItem(c.key)); if (v >= c.min && v <= c.max) size[k] = v; } catch { /* no storage: defaults */ } }
-function applySizes() {
-  for (const [k, c] of Object.entries(SIZES)) document.documentElement.style.setProperty(c.css, String(size[k]));
-  $('bz-reset').textContent = `${Math.round(size.bz * 100)}%`;
+// ---- the text size of the home page (the board has its own magnifier: hover a name in it) ----
+const UI = { key: 'jarvis.uiZoom', min: 1, max: 1.9, step: 0.1, dflt: 1.15 };
+let uiZoom = UI.dflt;
+try { const v = Number(localStorage.getItem(UI.key)); if (v >= UI.min && v <= UI.max) uiZoom = v; } catch { /* no storage: the default */ }
+const applyUi = () => document.documentElement.style.setProperty('--ui', String(uiZoom));
+function nudgeUi(dir) {
+  uiZoom = Math.min(UI.max, Math.max(UI.min, Math.round((uiZoom + dir * UI.step) * 100) / 100));
+  try { localStorage.setItem(UI.key, String(uiZoom)); } catch { /* not saved */ }
+  applyUi();
 }
-function nudge(k, dir) {
-  const c = SIZES[k];
-  size[k] = dir === 0 ? c.dflt : Math.min(c.max, Math.max(c.min, Math.round((size[k] + dir * c.step) * 100) / 100));
-  try { localStorage.setItem(c.key, String(size[k])); } catch { /* not saved */ }
-  applySizes();
-}
-$('bz-in').addEventListener('click', () => nudge('bz', 1)); $('bz-out').addEventListener('click', () => nudge('bz', -1)); $('bz-reset').addEventListener('click', () => nudge('bz', 0));
-$('uz-in').addEventListener('click', () => nudge('uz', 1)); $('uz-out').addEventListener('click', () => nudge('uz', -1));
-applySizes();
+$('uz-in').addEventListener('click', () => nudgeUi(1)); $('uz-out').addEventListener('click', () => nudgeUi(-1));
+applyUi();
 $('tab-home').addEventListener('click', () => show('home'));
 $('tab-board').addEventListener('click', () => { show('board'); refresh(); });
 $('to-board').addEventListener('click', () => { show('board'); refresh(); });
