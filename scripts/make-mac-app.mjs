@@ -29,7 +29,9 @@ URL="http://localhost:$PORT"
 LOG="$SUP/server.log"
 TRACE="$SUP/launcher.log"
 LOCK="$SUP/starting.lock"
-LABEL="local.jarvis.hub"
+# The launchd job must NOT share a name with the app's bundle id (local.jarvis.hub): macOS log of a real run showed
+# "removing job: caller = loginwindow ... ran for 2242ms" the moment the app ended, i.e. the job was cleaned up with the app.
+LABEL="local.jarvis-server"
 PLIST="$SUP/$LABEL.plist"
 TITLE="자비스"
 mkdir -p "$SUP"
