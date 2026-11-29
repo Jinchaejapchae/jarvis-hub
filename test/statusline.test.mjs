@@ -106,3 +106,12 @@ test('input that never ends does not hang Claude Code either (it stops waiting a
   assert.equal(code, 0);
   assert.ok(Date.now() - t < 3500, `took ${Date.now() - t} ms (the 2 s wait for input must end it, not the 4 s backstop)`);
 });
+
+test('an empty JARVIS_HOME falls back to the default folder instead of writing into the current folder', async () => {
+  const fakeHome = await mkdtemp(join(tmpdir(), 'sl-fakehome-'));
+  const cwd = await mkdtemp(join(tmpdir(), 'sl-cwd-'));
+  const r = spawnSync(process.execPath, [new URL('../server/statusline.mjs', import.meta.url).pathname], { input: JSON.stringify(input({})), cwd, env: { ...process.env, HOME: fakeHome, JARVIS_HOME: '' }, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(r.status, 0);
+  assert.deepEqual(await readdir(cwd), [], 'nothing was written into the current folder');
+  assert.ok((await readdir(join(fakeHome, process.platform === 'darwin' ? 'Library/Application Support/Jarvis' : '.jarvis', 'claude-status'))).length > 0);
+});

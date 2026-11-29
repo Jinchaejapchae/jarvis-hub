@@ -7,6 +7,7 @@ import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { boardHighlights } from './board.mjs';
 import { BoardHost } from './boardhost.mjs';
 import { UsageIndex, claudeDir, readQuota } from './claude.mjs';
+import { supportDir } from './statusline.mjs';
 import { marketSnapshot } from './market.mjs';
 import { appendMemo, findVault, gitState, isVault, nextSteps, recentDaily } from './vault.mjs';
 
@@ -89,9 +90,12 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
       // What the Claude Code sessions on this computer are doing (names and numbers only, never message text).
       if (url.pathname === '/api/claude' && req.method === 'GET') {
         if (!usage) return json(res, 200, { available: false });
-        const [summary, quota] = await Promise.all([usage.summary(), readQuota(join(dirname(cfgFile), 'claude-status'), now())]);
-        const script = join(dirname(cfgFile), 'statusline.mjs');
-        return json(res, 200, { available: true, ...summary, quota, statusline: { command: `"${process.execPath}" "${script}"` } });
+        // the same folder the status line script writes to (it cannot see the hub's settings, only the environment)
+        const dir = supportDir(env);
+        const [summary, quota] = await Promise.all([usage.summary(), readQuota(join(dir, 'claude-status'), now())]);
+        // shown to the person who pastes it into settings.json: $HOME instead of the real home folder, so no account name is sent
+        const home = p => (p.startsWith(homedir() + sep) ? `$HOME${p.slice(homedir().length)}` : p);
+        return json(res, 200, { available: true, ...summary, quota, statusline: { command: `"${home(process.execPath)}" "${home(join(dir, 'statusline.mjs'))}"` } });
       }
 
       if (url.pathname === '/api/memo' && req.method === 'POST') {
@@ -154,17 +158,17 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
   const port = Number(process.env.PORT ?? 5290);
   const cfgFile = configPath();
   const cfg = await readConfig(cfgFile);
-  const supportDir = dirname(cfgFile);
+  const sup = supportDir(); // one folder for the settings, the board cache, the status files and the status line script
   // The board that ships inside this app (Contents/Resources/app/board). JARVIS_MANAGE_BOARD=0 turns the hosting off.
   const boardHost = new BoardHost({
     serverFile: process.env.JARVIS_BOARD_SERVER ?? resolve(HERE, '..', 'board', 'server', 'server.mjs'),
     url: (cfg.boardUrl || process.env.JARVIS_BOARD || 'http://localhost:5199').replace(/\/$/, ''),
-    cacheDir: join(supportDir, 'board-cache'),
-    logFile: join(supportDir, 'board.log'),
+    cacheDir: join(sup, 'board-cache'),
+    logFile: join(sup, 'board.log'),
     enabled: process.env.JARVIS_MANAGE_BOARD !== '0' && cfg.manageBoard !== false,
   });
   // The status line script (it tells the hub how much of the subscription limit is used) lives next to the settings, at a fixed path.
-  copyFile(join(HERE, 'statusline.mjs'), join(supportDir, 'statusline.mjs')).catch(async () => { await mkdir(supportDir, { recursive: true }); await copyFile(join(HERE, 'statusline.mjs'), join(supportDir, 'statusline.mjs')).catch(() => {}); });
+  copyFile(join(HERE, 'statusline.mjs'), join(sup, 'statusline.mjs')).catch(async () => { await mkdir(sup, { recursive: true }); await copyFile(join(HERE, 'statusline.mjs'), join(sup, 'statusline.mjs')).catch(() => {}); });
   const usage = new UsageIndex({ dir: claudeDir() });
   const server = createServer(createApp({ port, boardHost, usage }));
   server.listen(port, '127.0.0.1', () => {

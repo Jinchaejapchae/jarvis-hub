@@ -43,7 +43,7 @@ export function format(d) {
   return parts.join(' · ');
 }
 
-export const supportDir = (env = process.env, platform = process.platform) => env.JARVIS_HOME ?? (platform === 'darwin' ? join(homedir(), 'Library', 'Application Support', 'Jarvis') : join(homedir(), '.jarvis'));
+export const supportDir = (env = process.env, platform = process.platform) => env.JARVIS_HOME || (platform === 'darwin' ? join(homedir(), 'Library', 'Application Support', 'Jarvis') : join(homedir(), '.jarvis'));
 
 /** Writes the file atomically (a reader never sees half a file) and removes files nobody has updated for days. */
 export function save(dir, data, now = Date.now()) {
@@ -78,8 +78,9 @@ const chain = (command, input, ms = 2000) =>
   new Promise(done => {
     let out = '';
     let child;
-    try { child = spawn(command, { shell: true, stdio: ['pipe', 'pipe', 'ignore'] }); } catch { return done(''); }
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } done(out); }, ms);
+    try { child = spawn(command, { shell: true, detached: true, stdio: ['pipe', 'pipe', 'ignore'] }); } catch { return done(''); }
+    // SIGKILL goes to the whole process group, so a chained command's own children end too
+    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } } done(out); }, ms);
     child.stdout.on('data', c => { out += c; });
     child.on('error', () => { clearTimeout(timer); done(''); });
     child.on('close', () => { clearTimeout(timer); done(out); });

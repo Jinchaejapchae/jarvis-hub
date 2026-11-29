@@ -6,6 +6,7 @@
 // What it cannot: how much of the subscription limit is LEFT. The limit is kept by Anthropic's servers; the transcript only
 // records a notice when a request was rejected (with the time the limit resets).
 import { open, readdir, readFile, stat } from 'node:fs/promises';
+import { StringDecoder } from 'node:string_decoder';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 
@@ -14,7 +15,10 @@ export const claudeDir = (env = process.env) => env.CLAUDE_CONFIG_DIR || join(ho
 const HOUR = 3_600_000;
 const KEEP_DAYS = 8; // older transcripts are not read
 const WORKING_MAX_AGE = 15 * 60_000; // a turn with no activity for longer than this is "stalled", not "working"
-const isSynthetic = m => !m || m.startsWith('<');
+const isSynthetic = m => typeof m !== 'string' || !m || m.startsWith('<');
+const count = v => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0); // a transcript is outside input: only real numbers are added
+const CHUNK = 8 * 1024 * 1024; // a transcript is read in pieces of this size
+const MAX_PARTIAL = 4 * 1024 * 1024; // a single "line" longer than this is not a transcript line; it is dropped
 
 // Whitespace around the colon must not matter: a format change that only adds spaces would otherwise silently empty the page.
 const WANTED = /"type"\s*:\s*"(?:assistant|user|cost-state)"|"quotaLimits"/;
@@ -22,16 +26,16 @@ const WANTED = /"type"\s*:\s*"(?:assistant|user|cost-state)"|"quotaLimits"/;
 export const hourKey = ts => Math.floor(ts / HOUR);
 
 /** Fresh per-file state. `partial` holds a last line that was cut off in the middle (the file is still being written). */
-export const newFileState = (project, sessionId) => ({ project, sessionId, cwd: null, offset: 0, partial: '', hours: new Map(), last: null, model: null, cost: null, quota: null });
+export const newFileState = (project, sessionId) => ({ decoder: new StringDecoder('utf8'), project, sessionId, cwd: null, offset: 0, partial: '', hours: new Map(), last: null, model: null, cost: null, quota: null });
 
 const add = (map, key, model, usage) => {
   let byModel = map.get(key);
   if (!byModel) map.set(key, (byModel = new Map()));
   const u = byModel.get(model) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, messages: 0 };
-  u.input += usage.input_tokens || 0;
-  u.output += usage.output_tokens || 0;
-  u.cacheRead += usage.cache_read_input_tokens || 0;
-  u.cacheWrite += usage.cache_creation_input_tokens || 0;
+  u.input += count(usage.input_tokens);
+  u.output += count(usage.output_tokens);
+  u.cacheRead += count(usage.cache_read_input_tokens);
+  u.cacheWrite += count(usage.cache_creation_input_tokens);
   u.messages += 1;
   byModel.set(model, u);
 };
@@ -41,6 +45,7 @@ export function ingest(state, text) {
   const data = state.partial + text;
   const cut = data.lastIndexOf('\n');
   state.partial = cut < 0 ? data : data.slice(cut + 1);
+  if (state.partial.length > MAX_PARTIAL) state.partial = '';
   if (cut < 0) return state;
   for (const line of data.slice(0, cut).split('\n')) {
     if (!line) continue;
@@ -160,6 +165,7 @@ export async function readQuota(statusDir, now = Date.now(), { list = readdir, r
     if (!n.endsWith('.json')) continue;
     let text;
     try { text = await read(join(statusDir, n)); } catch { continue; }
+    if (typeof text !== 'string' || text.length > 20_000) continue; // a status file is a few hundred bytes
     const f = parseStatusFile(text, now);
     if (f && (f.quota.fiveHour || f.quota.sevenDay) && (!best || f.at > best.at)) best = f;
   }
@@ -182,11 +188,16 @@ export class UsageIndex {
       let st = this.files.get(f.path);
       if (!st) this.files.set(f.path, (st = newFileState(f.project, f.sessionId)));
       if (f.size < st.offset) Object.assign(st, newFileState(f.project, f.sessionId)); // the file was replaced: start over
-      if (f.size > st.offset) {
-        const text = await this.readSlice(f.path, st.offset, f.size);
-        st.offset = f.size;
-        ingest(st, text);
-      }
+      try {
+        while (f.size > st.offset) {
+          const to = Math.min(f.size, st.offset + CHUNK);
+          const got = await this.readSlice(f.path, st.offset, to);
+          const bytes = typeof got === 'string' ? to - st.offset : got.length; // a short read moves the offset only as far as it read
+          if (bytes <= 0) break;
+          st.offset += bytes;
+          ingest(st, typeof got === 'string' ? got : st.decoder.write(got)); // the decoder holds back a character cut at the end of a piece
+        }
+      } catch { /* this file vanished or cannot be read now; the others still count, and it is tried again next time */ }
     }
     for (const p of [...this.files.keys()]) if (!keep.has(p)) this.files.delete(p);
   }
@@ -203,8 +214,8 @@ async function defaultReadSlice(path, from, to) {
   const fh = await open(path, 'r');
   try {
     const buf = Buffer.alloc(to - from);
-    await fh.read(buf, 0, buf.length, from);
-    return buf.toString('utf8'); // a multi-byte character cut at the end lands in `partial` with its line and is completed next time
+    const { bytesRead } = await fh.read(buf, 0, buf.length, from);
+    return buf.subarray(0, bytesRead);
   } finally {
     await fh.close();
   }
@@ -233,6 +244,7 @@ async function defaultList(dir, sinceMs) {
 
 /** "-Users-me-Projects-jarvis-hub" -> "jarvis-hub" (only the last part, never the whole path). */
 export const projectName = folder => {
-  const parts = folder.split('-').filter(Boolean);
-  return parts.length ? parts.slice(-2).join('-') : folder;
+  let parts = folder.split('-').filter(Boolean);
+  if (parts[0] === 'Users' || parts[0] === 'home') parts = parts.slice(2); // the first part after these is the account name: never show it
+  return parts.length ? parts.slice(-2).join('-') : '~';
 };

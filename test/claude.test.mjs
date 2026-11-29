@@ -114,7 +114,7 @@ test('UsageIndex reads only what was appended, and starts over when a file is re
 
 test('projectName never returns more than the last two parts of the folder name', () => {
   assert.equal(projectName('-Users-me-Projects-jarvis-hub'), 'jarvis-hub');
-  assert.equal(projectName(''), '');
+  assert.equal(projectName(''), '~');
 });
 
 test('hourKey buckets by UTC hour', () => {
@@ -168,4 +168,34 @@ test('JSON with spaces after the colons (another writer, another version) is rea
   const s = summarize([st], NOW);
   assert.deepEqual([s.sessions[0].project, s.sessions[0].model, s.sessions[0].state, s.sessions[0].costUsd], ['demo', 'claude-opus-5-5', 'working', 2]);
   assert.equal(s.windows.h5[0].output, 7);
+});
+
+test('odd values in a transcript line never break the page or the totals', async () => {
+  const st = ingest(newFileState('p', 'x'), lines(
+    JSON.stringify({ type: 'assistant', timestamp: iso(NOW - 5000), sessionId: 's', message: { model: 5, stop_reason: 'end_turn' } }),
+    JSON.stringify({ type: 'assistant', timestamp: iso(NOW - 4000), sessionId: 's', message: { model: 'claude-opus-5-5', stop_reason: 'end_turn', usage: { input_tokens: '5', output_tokens: {}, cache_read_input_tokens: -3 } } }),
+    JSON.stringify({ type: 'assistant', timestamp: iso(NOW - 3000), sessionId: 's', message: { model: 'claude-opus-5-5', stop_reason: 'end_turn', usage: { input_tokens: 4, output_tokens: 2 } } }),
+  ));
+  const u = summarize([st], NOW).windows.h5[0];
+  assert.deepEqual([u.input, u.output, u.cacheRead], [4, 2, 0]);
+});
+
+test('a file that cannot be read does not hide the others; a character cut between two reads stays whole', async () => {
+  const good = Buffer.from(JSON.stringify({ type: 'user', timestamp: iso(NOW - 1000), sessionId: 'g', cwd: '/a/한글' }) + '\n');
+  const cut = good.indexOf(Buffer.from('한')) + 1; // inside the 3-byte letter
+  const idx = new UsageIndex({
+    dir: 'x', now: () => NOW,
+    list: async () => [{ path: 'bad', size: 10, project: 'bad', sessionId: 'b' }, { path: 'good', size: good.length, project: 'good', sessionId: 'g' }],
+    readSlice: async (path, from, to) => { if (path === 'bad') throw new Error('ENOENT'); return good.subarray(from, Math.min(to, from === 0 ? cut : to)); },
+  });
+  await idx.refresh(); // reads up to the cut
+  await idx.refresh(); // the rest
+  const s = await idx.summary();
+  assert.equal(s.sessions[0].project, '한글');
+});
+
+test('the folder-name fallback never shows the account name', () => {
+  assert.equal(projectName('-Users-alice-Projects-jarvis-hub'), 'jarvis-hub');
+  assert.equal(projectName('-Users-alice'), '~');
+  assert.equal(projectName('-home-bob-x'), 'x');
 });
