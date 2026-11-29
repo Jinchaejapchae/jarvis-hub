@@ -102,7 +102,7 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
         const [summary, quota] = await Promise.all([usage.summary(), readQuota(join(dir, 'claude-status'), now())]);
         // shown to the person who pastes it into settings.json: $HOME instead of the real home folder, so no account name is sent
         const home = p => (p.startsWith(homedir() + sep) ? `$HOME${p.slice(homedir().length)}` : p);
-        return json(res, 200, { available: true, ...summary, quota, statusline: { command: `"${home(process.execPath)}" "${home(join(dir, 'statusline.mjs'))}"` } });
+        return json(res, 200, { available: true, ...summary, quota, statusline: { command: `"${home(process.execPath)}" "${home(join(dir, 'statusline.mjs'))}"`, setup: `"${home(process.execPath)}" "${home(join(dir, 'jarvis-claude-setup.mjs'))}"` } });
       }
 
       // The hub as a read-only MCP server (for Antigravity and the like). A browser page on another site must not reach it:
@@ -188,7 +188,9 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     enabled: process.env.JARVIS_MANAGE_BOARD !== '0' && cfg.manageBoard !== false,
   });
   // The status line script (it tells the hub how much of the subscription limit is used) lives next to the settings, at a fixed path.
-  copyFile(join(HERE, 'statusline.mjs'), join(sup, 'statusline.mjs')).catch(async () => { await mkdir(sup, { recursive: true }); await copyFile(join(HERE, 'statusline.mjs'), join(sup, 'statusline.mjs')).catch(() => {}); });
+  for (const f of ['statusline.mjs', 'jarvis-claude-setup.mjs']) {
+    copyFile(join(HERE, f), join(sup, f)).catch(async () => { await mkdir(sup, { recursive: true }); await copyFile(join(HERE, f), join(sup, f)).catch(() => {}); });
+  }
   const usage = new UsageIndex({ dir: claudeDir() });
   const server = createServer(createApp({ port, boardHost, usage }));
   server.listen(port, '127.0.0.1', () => {

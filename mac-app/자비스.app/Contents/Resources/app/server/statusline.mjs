@@ -100,4 +100,4 @@ async function main() {
   process.exit(0);
 }
 
-if (process.argv[1] && /statusline\.mjs$/.test(process.argv[1])) main().catch(() => process.exit(0));
+if (process.argv[1] && /[\\/]statusline\.mjs$/.test(process.argv[1])) main().catch(() => process.exit(0));

@@ -183,6 +183,7 @@ test('/api/claude: unavailable without an index; with one it returns the summary
   assert.equal(d.working, 1);
   assert.equal(d.quota, null, 'no status file yet');
   assert.match(d.statusline.command, /statusline\.mjs"$/);
+  assert.match(d.statusline.setup, /jarvis-claude-setup\.mjs"$/);
   assert.ok(!d.statusline.command.includes(homedir()), 'the real home folder (the account name) is not sent');
   assert.match(d.statusline.command, /\$HOME|^"\//);
 });

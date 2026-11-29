@@ -209,6 +209,7 @@ function renderClaude(d) {
   }
   if (!d.quota && !claudeHowShown) { $('claude-how').open = true; claudeHowShown = true; } // opened once, then left to the reader
   $('claude-cmd').textContent = `"statusLine": { "type": "command", "command": ${JSON.stringify(d.statusline.command)} }`;
+  $('claude-setup').textContent = d.statusline.setup;
   if (!d.sessions.length) list.append(el('li', 'empty', '최근 6시간 안에 움직인 Claude Code 세션이 없습니다'));
   for (const s of d.sessions) {
     const li = el('li');
@@ -220,6 +221,15 @@ function renderClaude(d) {
   const cell = (rows, m) => { const x = rows.find(r => r.model === m); return x ? `${kmb(x.input + x.output)} (${x.messages}회)` : '—'; };
   for (const m of models) { const tr = el('tr'); tr.append(el('td', null, modelName(m)), el('td', null, cell(d.windows.h5, m)), el('td', null, cell(d.windows.today, m)), el('td', null, cell(d.windows.d7, m))); body.append(tr); }
   tbl.hidden = !models.length;
+}
+// "copy" buttons: the text of the box next to them; if the browser refuses, the text is selected so Cmd+C works
+for (const [btn, box] of [['claude-setup-copy', 'claude-setup'], ['claude-cmd-copy', 'claude-cmd']]) {
+  $(btn).addEventListener('click', async () => {
+    const pre = $(box);
+    try { await navigator.clipboard.writeText(pre.textContent); $(btn).textContent = '복사했습니다'; }
+    catch { const r = document.createRange(); r.selectNodeContents(pre); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); $(btn).textContent = '선택했습니다. Cmd+C를 누르세요'; }
+    setTimeout(() => { $(btn).textContent = btn.includes('setup') ? '명령 복사' : '줄 복사'; }, 2500);
+  });
 }
 let claudeHowShown = false;
 let claudeBusy = false;
