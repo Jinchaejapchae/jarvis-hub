@@ -1,0 +1,10 @@
+#!/bin/bash
+SUP="$HOME/Library/Application Support/Jarvis"
+[ -f "$SUP/keeper.env" ] && . "$SUP/keeper.env"
+APP="$(cd "$(dirname "$0")/../../../app" && pwd)"
+if [ -z "${NODE:-}" ] || [ ! -x "$NODE" ]; then
+  echo "$(date '+%F %T') server app: no usable node (${NODE:-unset})" >> "$SUP/launcher.log"
+  exit 1
+fi
+export PORT="${PORT:-5290}"
+exec "$NODE" "$APP/server/index.mjs" >>"$SUP/server.log" 2>&1

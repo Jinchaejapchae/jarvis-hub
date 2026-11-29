@@ -15,9 +15,9 @@
 `mac-app/자비스.app`을 더블클릭하세요. 바탕화면에 두려면 **옮기지 말고 복사**(Option 키를 누른 채 끌기)하세요.
 
 - Node는 오더플로우보드 앱이 이미 받아 둔 것을 재사용합니다. 없으면 처음 한 번만 받습니다(약 45MB).
-- 켜면 앱은 바로 끝나고 서버는 백그라운드에서 돕니다. 몇 초 뒤 브라우저가 열립니다.
+- 켜면 숨겨진 **서버 앱**(독에 아이콘이 없음)이 서버로 돌고, 이 앱은 서버가 응답하는 것을 확인한 뒤 브라우저를 열고 1~2초 만에 끝납니다. macOS는 앱이 끝나면 그 앱이 시작한 프로세스와 launchd 작업을 지우기 때문에(`loginwindow`가 2초 만에 지우는 것을 macOS 기록에서 확인), 서버가 끝나지 않는 별개의 앱 안에서 돌게 했습니다.
 - 켜져 있을 때 다시 더블클릭하면 **열기 / 끄기 / 취소**를 고르는 창이 뜹니다.
-- 설정과 로그는 `~/Library/Application Support/Jarvis`에 있습니다 (`server.log`, `config.json`).
+- 설정과 로그는 `~/Library/Application Support/Jarvis`에 있습니다 (`server.log`, `launcher.log`, `config.json`). 안 켜지면 `launcher.log`에 어디까지 갔는지 남습니다.
 - 볼트는 `~/claude-config/vault`, `~/Documents/GitHub/claude-config/vault`, `~/Projects/claude-config/vault` 순으로 찾습니다. 못 찾으면 화면의 **설정**에서 경로를 알려 주세요.
 
 **업데이트:** `rm -rf mac-app/*.app/Contents/_CodeSignature` → `git pull`. 앱이 "손상됨"으로 뜨면 `git restore mac-app` 뒤에 `APP=$(ls -d mac-app/*.app); chmod +x "$APP/Contents/MacOS/launcher"; xattr -cr "$APP"; codesign --force --deep --sign - "$APP"`.
