@@ -20,14 +20,28 @@
     </div>
   </header>
 
-  <main class="grid">
+  <nav class="tabs" aria-label="화면">
+    <button type="button" id="tab-home" class="tab on" aria-selected="true">홈</button>
+    <button type="button" id="tab-board" class="tab" aria-selected="false">오더플로우 보드</button>
+  </nav>
+
+  <section id="view-board" class="boardview" hidden aria-label="오더플로우 보드">
+    <div class="boardbar">
+      <span id="boardview-status" class="muted"></span>
+      <a id="boardview-open" href="#" target="_blank" rel="noopener">새 탭에서 열기</a>
+    </div>
+    <p id="boardview-msg" class="empty" hidden></p>
+    <iframe id="boardframe" title="오더플로우 보드" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups" hidden></iframe>
+  </section>
+
+  <main class="grid" id="view-home">
     <section class="card wide" aria-labelledby="t-market">
       <h2 id="t-market">시장 한눈에 <span class="hint">빨강 상승 · 파랑 하락 (한국식). 야후 시세라 지연될 수 있습니다.</span></h2>
       <div id="market" class="tiles"></div>
     </section>
 
     <section class="card wide" aria-labelledby="t-board">
-      <h2 id="t-board">보드 하이라이트 <span id="board-meta" class="hint"></span></h2>
+      <h2 id="t-board">보드 하이라이트 <span id="board-meta" class="hint"></span> <button type="button" id="to-board" class="linkbtn">전체 보드 보기</button></h2>
       <div id="board-off" class="empty" hidden></div>
       <div id="board" class="two">
         <div><h3 class="up">거래량 실린 상승</h3><ul id="board-up" class="rows"></ul></div>

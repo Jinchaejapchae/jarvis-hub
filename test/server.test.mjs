@@ -12,7 +12,7 @@ const fakeFetch = async url => String(url).includes('localhost:5199')
   ? { ok: true, status: 200, json: async () => ({ marketOpen: true, results: [] }) }
   : { ok: true, status: 200, json: async () => chart };
 
-async function start(t, withVault = true) {
+async function start(t, withVault = true, boardHost = null) {
   resetMarketCache();
   const home = await mkdtemp(join(tmpdir(), 'jh-'));
   const vault = join(home, 'vault');
@@ -25,7 +25,7 @@ async function start(t, withVault = true) {
   const server = createServer();
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
-  server.on('request', createApp({ port, fetchFn: fakeFetch, env }));
+  server.on('request', createApp({ port, fetchFn: fakeFetch, env, boardHost }));
   const call = (path, opts = {}) => fetch(`http://127.0.0.1:${port}${path}`, opts);
   t.after(() => { server.closeAllConnections(); server.close(); }); // runs even when an assertion fails
   return { call, port, vault, home };
@@ -157,4 +157,18 @@ test('a malformed URL gives 400 and unknown files give 404 (only pages fall back
   assert.equal((await s.call('/%E0%A4%A')).status, 400);
   assert.equal((await s.call('/favicon.ico')).status, 404);
   assert.equal((await s.call('/some/page')).status, 200);
+});
+
+test('the hub says what its board hosting is doing (managed, external, absent...)', async t => {
+  const s = await start(t, true, { status: () => ({ mode: 'managed', url: 'http://localhost:5199', restarts: 0 }) });
+  assert.equal((await (await s.call('/api/hub')).json()).board.mode, 'managed');
+  const plain = await start(t);
+  assert.equal((await (await plain.call('/api/hub')).json()).board.mode, 'off');
+});
+
+test('the page has the board tab and a sandboxed frame for it', async t => {
+  const s = await start(t);
+  const html = await (await s.call('/')).text();
+  assert.match(html, /id="tab-board"/);
+  assert.match(html, /<iframe id="boardframe"[^>]*sandbox="[^"]*allow-scripts[^"]*"/);
 });

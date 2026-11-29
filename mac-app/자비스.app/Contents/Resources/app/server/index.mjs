@@ -5,6 +5,7 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { boardHighlights } from './board.mjs';
+import { BoardHost } from './boardhost.mjs';
 import { marketSnapshot } from './market.mjs';
 import { appendMemo, findVault, gitState, isVault, nextSteps, recentDaily } from './vault.mjs';
 
@@ -54,7 +55,7 @@ const parseObject = text => {
 };
 
 /** Builds the request handler. `deps` lets tests replace the network and the clock. */
-export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now() } = {}) {
+export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null } = {}) {
   const cfgFile = configPath(env);
   const hostOk = host => !!host && [`localhost:${port}`, `127.0.0.1:${port}`].includes(host);
 
@@ -71,7 +72,7 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
         return { found: true, dir: tilde(vault), recent: days, next: nextSteps(days), git: await gitState(vault) };
       })(),
     ]);
-    return { now: now(), market, board: { url: boardUrl, ...board }, vault: vaultInfo };
+    return { now: now(), market, board: { url: boardUrl, mode: boardHost ? boardHost.status().mode : 'off', ...board }, vault: vaultInfo };
   }
 
   return async function handle(req, res) {
@@ -142,7 +143,36 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('server/index.mjs') || process.argv[1]?.endsWith('server.mjs')) {
   const port = Number(process.env.PORT ?? 5290);
-  const server = createServer(createApp({ port }));
-  server.listen(port, '127.0.0.1', () => console.log(`자비스 허브  →  http://localhost:${port}`));
+  const cfgFile = configPath();
+  const cfg = await readConfig(cfgFile);
+  const supportDir = dirname(cfgFile);
+  // The board that ships inside this app (Contents/Resources/app/board). JARVIS_MANAGE_BOARD=0 turns the hosting off.
+  const boardHost = new BoardHost({
+    serverFile: process.env.JARVIS_BOARD_SERVER ?? resolve(HERE, '..', 'board', 'server', 'server.mjs'),
+    url: (cfg.boardUrl || process.env.JARVIS_BOARD || 'http://localhost:5199').replace(/\/$/, ''),
+    cacheDir: join(supportDir, 'board-cache'),
+    logFile: join(supportDir, 'board.log'),
+    enabled: process.env.JARVIS_MANAGE_BOARD !== '0' && cfg.manageBoard !== false,
+  });
+  const server = createServer(createApp({ port, boardHost }));
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`자비스 허브  →  http://localhost:${port}`);
+    boardHost.start().then(st => console.log(`보드: ${st.mode} (${st.url})`)).catch(e => console.error('보드를 시작하지 못했습니다', e));
+  });
   server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? `포트 ${port}이(가) 이미 사용 중입니다` : e); process.exit(1); });
+  const watch = setInterval(() => boardHost.check().catch(() => {}), 60_000);
+  watch.unref();
+  // Stopping the hub stops the board it started (never one started by hand or by the board app).
+  let closing = false;
+  const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    setTimeout(() => process.exit(0), 6000).unref(); // never hang on the way out
+    await boardHost.stop();
+    server.close(() => process.exit(0));
+    server.closeAllConnections?.();
+    process.exit(0);
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }

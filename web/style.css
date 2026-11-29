@@ -51,4 +51,13 @@ button { font: inherit; background: var(--accent); color: var(--card); border: 0
 .cfg { display: grid; gap: 10px; margin-top: 12px; }
 .cfg label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 summary { cursor: pointer; font-weight: 600; }
+.tabs { max-width: 1100px; margin: 0 auto; padding: 4px 20px 0; display: flex; gap: 8px; }
+.tab { background: var(--chip); color: var(--ink); border-radius: 999px; padding: 6px 16px; }
+.tab.on { background: var(--accent); color: var(--card); }
+@media (prefers-color-scheme: dark) { .tab.on { color: #10142a; } }
+.linkbtn { background: none; color: var(--down); padding: 0 0 0 8px; font-size: 12px; font-weight: 400; text-decoration: underline; }
+.boardview { max-width: 1400px; margin: 8px auto 20px; padding: 0 20px; }
+.boardbar { display: flex; justify-content: space-between; align-items: center; padding: 6px 2px; font-size: 13px; }
+.boardbar a { color: var(--down); }
+#boardframe { width: 100%; height: calc(100vh - 210px); min-height: 520px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
 .foot { max-width: 1100px; margin: 0 auto; padding: 4px 20px 30px; font-size: 12px; }

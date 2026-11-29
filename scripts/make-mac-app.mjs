@@ -10,7 +10,7 @@
 //                         ends after a second or two. Opened again while the hub runs, it asks 열기 / 끄기 / 취소.
 //   Server.app (hidden)   a background-only app (no Dock icon, no bouncing) whose process IS the server. It lives as long
 //                         as the server does, so macOS has nothing to clean up.
-import { chmodSync, cpSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
@@ -27,6 +27,19 @@ cpSync(resolve(root, 'server'), resolve(res, 'server'), { recursive: true });
 cpSync(resolve(root, 'web'), resolve(res, 'web'), { recursive: true });
 cpSync(resolve(root, 'package.json'), resolve(res, 'package.json')); // "type": "module"
 cpSync(resolve(root, 'mac-app-assets/AppIcon.icns'), resolve(app, 'Contents/Resources/AppIcon.icns'));
+
+// The Order Flow Board travels inside this app (Contents/Resources/app/board) and is started by the hub. It is copied from
+// the board's own built app, so build that first (`npm run make:mac` in kr-flow-board). Set KR_FLOW_BOARD_APP to another
+// folder if it lives elsewhere. Without it the hub still works, and says the board is not included.
+const boardSrc = process.env.KR_FLOW_BOARD_APP ?? resolve(root, '..', 'kr-flow-board', 'mac-app', '오더플로우보드.app', 'Contents', 'Resources', 'app');
+let boardIncluded = false;
+if (existsSync(resolve(boardSrc, 'server', 'server.mjs')) && existsSync(resolve(boardSrc, 'dist', 'index.html'))) {
+  cpSync(resolve(boardSrc, 'server'), resolve(res, 'board', 'server'), { recursive: true });
+  cpSync(resolve(boardSrc, 'dist'), resolve(res, 'board', 'dist'), { recursive: true });
+  boardIncluded = true;
+} else {
+  console.warn(`WARNING: the board was not found at ${boardSrc}; the app is built without it.`);
+}
 
 // ---- the hidden server app: its process becomes node, so the app lives exactly as long as the server ----
 const keeperScript = `#!/bin/bash
@@ -77,14 +90,17 @@ trace() { echo "$(date '+%F %T') $*" >> "$TRACE"; }
 running() { curl -sf --max-time 2 "$URL/api/ping" 2>/dev/null | grep -q '"jarvis-hub"'; }
 note() { osascript -e "display notification \\"$1\\" with title \\"$TITLE\\"" >/dev/null 2>&1; }
 
-# Stops the hub: any process that runs a hub app's server file (the server app is that process). No pid file is used (it
+# Stops the hub: any process that runs a hub app's server file (the server app is that process), and the board it started. No pid file is used (it
 # can go stale and name a stranger). The test uses the ASCII tail of the path: from Finder there is no UTF-8 locale and
 # ps prints Korean letters as "?".
 stop_server() {
   local pid cmd n=0
-  for pid in $(pgrep -f "index.mjs" 2>/dev/null); do
+  for pid in $(pgrep -f "index.mjs|server.mjs" 2>/dev/null); do
     cmd="$(ps -ww -p "$pid" -o command= 2>/dev/null)"
-    case "$cmd" in */Contents/Resources/app/server/index.mjs*) kill "$pid" 2>/dev/null && n=$((n+1)) ;; esac
+    case "$cmd" in
+      */Contents/Resources/app/server/index.mjs*) kill "$pid" 2>/dev/null && n=$((n+1)) ;;
+      */Contents/Resources/app/board/server/server.mjs*) kill "$pid" 2>/dev/null ;; # the board the hub started (the hub also stops it itself)
+    esac
   done
   [ "$n" -gt 0 ]
 }
@@ -167,4 +183,4 @@ writeFileSync(
 </dict></plist>
 `,
 );
-console.log(`built ${app} (${readdirSync(resolve(res, 'server')).length} server files, plus the hidden server app)`);
+console.log(`built ${app} (${readdirSync(resolve(res, 'server')).length} server files, the hidden server app, board ${boardIncluded ? 'included' : 'NOT included'})`);

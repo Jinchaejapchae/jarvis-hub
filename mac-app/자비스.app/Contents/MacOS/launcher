@@ -15,14 +15,17 @@ trace() { echo "$(date '+%F %T') $*" >> "$TRACE"; }
 running() { curl -sf --max-time 2 "$URL/api/ping" 2>/dev/null | grep -q '"jarvis-hub"'; }
 note() { osascript -e "display notification \"$1\" with title \"$TITLE\"" >/dev/null 2>&1; }
 
-# Stops the hub: any process that runs a hub app's server file (the server app is that process). No pid file is used (it
+# Stops the hub: any process that runs a hub app's server file (the server app is that process), and the board it started. No pid file is used (it
 # can go stale and name a stranger). The test uses the ASCII tail of the path: from Finder there is no UTF-8 locale and
 # ps prints Korean letters as "?".
 stop_server() {
   local pid cmd n=0
-  for pid in $(pgrep -f "index.mjs" 2>/dev/null); do
+  for pid in $(pgrep -f "index.mjs|server.mjs" 2>/dev/null); do
     cmd="$(ps -ww -p "$pid" -o command= 2>/dev/null)"
-    case "$cmd" in */Contents/Resources/app/server/index.mjs*) kill "$pid" 2>/dev/null && n=$((n+1)) ;; esac
+    case "$cmd" in
+      */Contents/Resources/app/server/index.mjs*) kill "$pid" 2>/dev/null && n=$((n+1)) ;;
+      */Contents/Resources/app/board/server/server.mjs*) kill "$pid" 2>/dev/null ;; # the board the hub started (the hub also stops it itself)
+    esac
   done
   [ "$n" -gt 0 ]
 }

@@ -43,14 +43,28 @@ function boardRows(ul, rows) {
   }
 }
 
+let boardInfo = { running: false, mode: 'off', url: '' };
+const BOARD_TEXT = {
+  managed: '허브가 켠 보드가 종목을 받는 중입니다. 처음에는 1~2분 걸립니다.',
+  external: '따로 켜 둔 보드를 쓰고 있는데 아직 응답이 없습니다.',
+  absent: '이 앱에는 보드가 들어 있지 않습니다. 오더플로우보드 앱을 따로 켜세요.',
+  failed: '허브가 켠 보드가 계속 멈춰서 더 시도하지 않습니다. board.log를 확인하세요.',
+  stopped: '보드가 멈춰 있습니다.',
+  off: '보드 관리가 꺼져 있습니다. 오더플로우보드 앱을 따로 켜세요.',
+};
+const boardText = b => BOARD_TEXT[b.mode] ?? `${b.url}에서 보드가 응답하지 않습니다.`;
+
 function renderBoard(b) {
+  boardInfo = b;
   const off = $('board-off');
   if (!b.running) {
     $('board').hidden = true; off.hidden = false;
-    off.textContent = `오더플로우 보드가 꺼져 있거나 ${b.url}에서 답이 없습니다. 오더플로우보드 앱을 켠 뒤 새로고침하세요.`;
+    off.textContent = boardText(b);
     $('board-meta').textContent = '';
+    syncBoardView();
     return;
   }
+  syncBoardView();
   off.hidden = true; $('board').hidden = false;
   $('board-meta').textContent = `${b.sessionDate ?? ''} ${b.marketOpen ? '장 중' : '장 마감'} · 약 20분 지연`;
   boardRows($('board-up'), b.up); boardRows($('board-down'), b.down);
@@ -137,3 +151,31 @@ $('cfg-form').addEventListener('submit', async e => {
   if (r.ok) refresh();
 });
 refresh();
+
+// ---- the board tab: the board runs next to the hub (started by the hub) and is shown inside this page ----
+let view = 'home';
+function show(v) {
+  view = v;
+  const board = v === 'board';
+  $('view-home').hidden = board; $('view-board').hidden = !board;
+  for (const [id, on] of [['tab-home', !board], ['tab-board', board]]) { $(id).classList.toggle('on', on); $(id).setAttribute('aria-selected', String(on)); }
+  history.replaceState(null, '', board ? '#board' : location.pathname);
+  syncBoardView();
+}
+function syncBoardView() {
+  if (view !== 'board') return;
+  const frame = $('boardframe'), msg = $('boardview-msg');
+  $('boardview-open').href = boardInfo.url || '#';
+  $('boardview-status').textContent = boardInfo.running ? '' : '보드를 기다리는 중…';
+  if (boardInfo.running) {
+    msg.hidden = true; frame.hidden = false;
+    if (!frame.getAttribute('src')) frame.setAttribute('src', boardInfo.url); // loaded once, the first time it can answer
+  } else {
+    frame.hidden = true; msg.hidden = false; msg.textContent = boardText(boardInfo);
+    if (['managed', 'external'].includes(boardInfo.mode)) setTimeout(() => { if (view === 'board' && !boardInfo.running) refresh(); }, 3000); // keep looking while it starts
+  }
+}
+$('tab-home').addEventListener('click', () => show('home'));
+$('tab-board').addEventListener('click', () => { show('board'); refresh(); });
+$('to-board').addEventListener('click', () => { show('board'); refresh(); });
+if (location.hash === '#board') show('board');
