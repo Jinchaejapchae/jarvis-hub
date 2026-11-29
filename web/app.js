@@ -5,9 +5,11 @@ const clear = n => { while (n.firstChild) n.removeChild(n.firstChild); };
 
 const dir = n => (n > 0 ? 'up' : n < 0 ? 'down' : 'flat');
 const sign = n => (n > 0 ? '+' : n < 0 ? '−' : '');
-const pct = n => `${sign(n)}${Math.abs(n).toFixed(2)}%`;
-const num = (n, d = 2) => n.toLocaleString('ko-KR', { minimumFractionDigits: d, maximumFractionDigits: d });
-const won = n => Math.round(n).toLocaleString('ko-KR');
+const pct = n => (fin(n) ? `${sign(n)}${Math.abs(n).toFixed(2)}%` : '—');
+// every number from the server is checked before it is shown: a missing or odd value becomes a dash, never "NaN" or "null"
+const fin = n => typeof n === 'number' && Number.isFinite(n);
+const num = (n, d = 2) => (fin(n) ? n.toLocaleString('ko-KR', { minimumFractionDigits: d, maximumFractionDigits: d }) : '—');
+const won = n => (fin(n) ? Math.round(n).toLocaleString('ko-KR') : '—');
 
 function greeting(now) {
   const parts = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'long', hour: 'numeric', minute: '2-digit', hour12: false }).format(now);
@@ -37,8 +39,8 @@ function boardRows(ul, rows) {
   for (const r of rows) {
     const li = el('li');
     li.append(el('span', 'name', r.name), el('span', `pct ${dir(r.changePct)}`, pct(r.changePct)));
-    const rv = Number.isFinite(r.rvol) ? `상대거래량 ${r.rvol.toFixed(1)}배 · ` : '';
-    li.append(el('span', 'meta', `${rv}확신 ${r.held}/${r.counted} · ${won(r.price)}원 · ${r.sector}`));
+    const rv = fin(r.rvol) ? `상대거래량 ${r.rvol.toFixed(1)}배 · ` : '';
+    li.append(el('span', 'meta', `${rv}확신 ${fin(r.held) ? r.held : '—'}/${fin(r.counted) ? r.counted : '—'} · ${fin(r.price) ? `${won(r.price)}원` : '—'} · ${typeof r.sector === 'string' && r.sector ? r.sector : '—'}`));
     ul.append(li);
   }
 }
@@ -110,9 +112,11 @@ async function refresh() {
     lastOk = Date.now(); failedAt = 0;
     $('chip-age').textContent = '방금 갱신';
     $('greeting').textContent = greeting(new Date(d.now));
-    renderMarket(d.market); renderBoard(d.board); renderVault(d.vault);
-    const cb = $('chip-board'); cb.textContent = d.board.running ? '보드 켜짐' : '보드 꺼짐'; cb.className = `chip ${d.board.running ? 'ok' : 'bad'}`;
-    const cv = $('chip-vault'); cv.textContent = d.vault.found ? '볼트 연결됨' : '볼트 없음'; cv.className = `chip ${d.vault.found ? 'ok' : 'bad'}`;
+    // each part is drawn on its own: one odd value must not blank the rest of the page or make it say the server is down
+    for (const part of [() => renderMarket(d.market), () => renderBoard(d.board), () => renderVault(d.vault), () => {
+      const cb = $('chip-board'); cb.textContent = d.board?.running ? '보드 켜짐' : '보드 꺼짐'; cb.className = `chip ${d.board?.running ? 'ok' : 'bad'}`;
+      const cv = $('chip-vault'); cv.textContent = d.vault?.found ? '볼트 연결됨' : '볼트 없음'; cv.className = `chip ${d.vault?.found ? 'ok' : 'bad'}`;
+    }]) { try { part(); } catch (e) { console.error(e); } }
   } catch (e) {
     failedAt = Date.now();
     $('chip-age').textContent = '서버에 연결하지 못했습니다';
@@ -164,17 +168,21 @@ function show(v) {
   history.replaceState(null, '', board ? '#board' : location.pathname);
   syncBoardView();
 }
+const LOCAL_BOARD = /^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}\/?$/; // the board address goes into an iframe and a link: nothing else (javascript:, other sites) is ever used
+let boardRetry = null;
 function syncBoardView() {
   if (view !== 'board') return;
   const frame = $('boardframe'), msg = $('boardview-msg');
-  $('boardview-open').href = boardInfo.url || '#';
+  const boardOk = LOCAL_BOARD.test(String(boardInfo.url ?? '')) && new URL(boardInfo.url).port !== location.port; // never this page's own server
+  $('boardview-open').href = boardOk ? boardInfo.url : '#';
   $('boardview-status').textContent = boardInfo.running ? '' : '보드를 기다리는 중…';
-  if (boardInfo.running) {
+  if (boardInfo.running && boardOk) {
     msg.hidden = true; frame.hidden = false;
     if (!frame.getAttribute('src')) frame.setAttribute('src', boardInfo.url); // loaded once, the first time it can answer
   } else {
     frame.hidden = true; msg.hidden = false; msg.textContent = boardText(boardInfo);
-    if (['managed', 'external'].includes(boardInfo.mode)) setTimeout(() => { if (view === 'board' && !boardInfo.running) refresh(); }, 3000); // keep looking while it starts
+    clearTimeout(boardRetry); // one retry loop at a time (every tab click used to start another)
+    if (['managed', 'external'].includes(boardInfo.mode)) boardRetry = setTimeout(() => { if (view === 'board' && !boardInfo.running) refresh(); }, 3000); // keep looking while it starts
   }
 }
 // ---- the text size of the home page (the board has its own magnifier: hover a name in it) ----
@@ -197,16 +205,18 @@ if (location.hash === '#board') show('board');
 
 // ---- Claude Code on this Mac: which model, working or idle, tokens used, and (if switched on) how much of the limit is left ----
 const modelName = id => { const m = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(id ?? ''); return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : (id ?? '?'); };
-const kmb = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n));
-const ago = sec => (sec < 60 ? `${sec}초 전` : sec < 3600 ? `${Math.round(sec / 60)}분 전` : `${Math.round(sec / 3600)}시간 전`);
+const kmb = n => (!fin(n) ? '—' : n >= 1e12 ? '1T+' : n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(Math.round(n)));
+const ago = s => { const sec = fin(s) ? Math.max(0, s) : 0; return sec < 60 ? `${Math.round(sec)}초 전` : sec < 3600 ? `${Math.round(sec / 60)}분 전` : `${Math.round(sec / 3600)}시간 전`; };
 const hhmm = ms => new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }).format(ms);
 const left = (ms, now) => { const m = Math.max(0, Math.round((ms - now) / 60000)); return m >= 60 * 24 ? `${Math.floor(m / 1440)}일 ${Math.floor((m % 1440) / 60)}시간 뒤` : m >= 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분 뒤` : `${m}분 뒤`; };
 const STATE_TEXT = { working: '작업 중', idle: '대기', stalled: '멈춘 듯' };
 
 function qrow(label, w, now) {
   const row = el('div', 'qrow');
-  const bar = el('div', 'bar'); const fill = el('i', w.percent >= 80 ? 'hot' : ''); fill.style.width = `${w.percent}%`; bar.append(fill);
-  row.append(el('span', null, label), bar, el('span', null, `${Math.round(w.percent)}% 사용 · ${left(w.resetsAt, now)}(${hhmm(w.resetsAt)})`));
+  const p = fin(w?.percent) ? Math.max(0, Math.min(100, w.percent)) : 0;
+  const bar = el('div', 'bar'); const fill = el('i', p >= 80 ? 'hot' : ''); fill.style.width = `${p}%`; bar.append(fill);
+  const when = fin(w?.resetsAt) && fin(now) ? ` · ${left(w.resetsAt, now)}(${hhmm(w.resetsAt)})` : ''; // no reset time: say nothing about it
+  row.append(el('span', null, label), bar, el('span', null, `${fin(w?.percent) ? Math.round(p) : '—'}% 사용${when}`));
   return row;
 }
 
@@ -232,7 +242,7 @@ function renderClaude(d) {
   }
   const body = tbl.querySelector('tbody'); clear(body);
   const models = [...new Set([...d.windows.h5, ...d.windows.today, ...d.windows.d7].map(x => x.model))];
-  const cell = (rows, m) => { const x = rows.find(r => r.model === m); return x ? `${kmb(x.input + x.output)} (${x.messages}회)` : '—'; };
+  const cell = (rows, m) => { const x = rows.find(r => r.model === m); return x ? `${kmb(x.input + x.output)} (${fin(x.messages) ? x.messages : '—'}회)` : '—'; };
   for (const m of models) { const tr = el('tr'); tr.append(el('td', null, modelName(m)), el('td', null, cell(d.windows.h5, m)), el('td', null, cell(d.windows.today, m)), el('td', null, cell(d.windows.d7, m))); body.append(tr); }
   tbl.hidden = !models.length;
 }

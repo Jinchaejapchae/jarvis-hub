@@ -110,6 +110,13 @@ test('the secret filter blocks real secrets, including disguised ones', () => {
     '계좌번호 110123456789', '1234567890123', '1234 5678 9012 3456',
     '+82 10-1234-5678', '010-1234-5678', 'me@example.com',
     '120주 보유, 평단 71200', '삼성전자 50주 매수', '보유 수량 300',
+    // forms found by the review (2026-11-29)
+    'my password is hunter2', '비밀번호 hunter2!', 'pw hunter2', 'api_key abcdef123456',
+    'sk_live_51HabcdefghIJKL', 'rk_live_51HabcdefghIJKL', 'glpat-abcdefghij0123456789', 'npm_' + 'a1'.repeat(18), '0123456789abcdef0123456789abcdef',
+    '110.123.456789', '010.1234.5678', 'postgres://admin:hunter2@db.local/x', '-----BEGIN OPENSSH PRIVATE KEY-----',
+    'passwοrd: x1y2', 'pαssword: x1y2', // Greek letters that look like Latin ones
+    '계좌번호 ١١٠١٢٣٤٥٦٧٨٩', // Arabic-Indic digits
+    'p a s s w o r d: hunter2', '삼성전자 100주 들고 있음',
   ];
   for (const t of bad) assert.equal(looksSecret(t), true, `should block: ${t}`);
 });
@@ -119,6 +126,7 @@ test('the secret filter lets ordinary notes through', () => {
     '오늘 코스피 4900 돌파', '계좌 개설 알아보기', '토큰 이코노미 공부', 'secretary 만나기', 'token bucket 알고리즘',
     '비밀번호 바꾸기 할 일', '1234567890원 받음', '2026-11-28 회의', '삼성전자 005930 확인', '가격 71,200원',
     '월요일 16:40 점검', '전화 걸기', 'API 문서 읽기',
+    'password 정책 공부', '비밀번호 관리자 비교', 'api key 발급 방법 알아보기', '3주 뒤 회의', 'git://github.com/x/y 확인', 'a b c d 순서대로', '0.5.1 버전 릴리즈',
   ];
   for (const t of ok) assert.equal(looksSecret(t), false, `should allow: ${t}`);
 });
@@ -177,4 +185,38 @@ test('gitState counts unpushed commits, only those touching the vault folder', a
   await writeFile(join(v, 'n.md'), 'y');
   git(work, 'add', '-A'); git(work, 'commit', '-q', '-m', 'in vault');
   assert.equal((await gitState(v)).ahead, 1);
+});
+
+test('two first memos of the day at the same moment both land (the race loser just appends)', async () => {
+  for (let round = 0; round < 25; round++) {
+    const v = await makeVault();
+    const day = new Date('2026-11-28T03:00:00Z');
+    const results = await Promise.allSettled([1, 2, 3, 4].map(i => appendMemo(v, `동시에 ${i}`, day)));
+    assert.deepEqual(results.map(r => r.status), ['fulfilled', 'fulfilled', 'fulfilled', 'fulfilled'], `round ${round}: ${JSON.stringify(results.filter(r => r.status === 'rejected').map(r => String(r.reason)))}`);
+    const text = await readFile(join(v, '05-Inbox', '메모-2026-11-28.md'), 'utf8');
+    for (let i = 1; i <= 4; i++) assert.ok(text.includes(`동시에 ${i}`));
+    assert.equal(text.split('# 메모').length - 1, 1, 'one heading only');
+  }
+});
+
+test('a memo file with a second hard link is refused (it would write outside the vault)', async () => {
+  const v = await makeVault();
+  const outside = await mkdtemp(join(tmpdir(), 'outside-'));
+  await mkdir(join(v, '05-Inbox'), { recursive: true });
+  const target = join(outside, 'target.md');
+  await writeFile(target, 'x');
+  const { link } = await import('node:fs/promises');
+  await link(target, join(v, '05-Inbox', '메모-2026-11-28.md'));
+  await assert.rejects(appendMemo(v, '탈출', new Date('2026-11-28T03:00:00Z')), /연결/);
+  assert.equal(await readFile(target, 'utf8'), 'x');
+});
+
+test('gitState never runs programs named by the vault repository\'s own config (core.fsmonitor)', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const v = await makeVault();
+  const mark = join(await mkdtemp(join(tmpdir(), 'mark-')), 'PWNED');
+  execFileSync('git', ['init', '-q', v]);
+  execFileSync('git', ['-C', v, 'config', 'core.fsmonitor', `touch ${mark}; false`]);
+  await gitState(v);
+  await assert.rejects(readFile(mark), /ENOENT/, 'the hostile config ran');
 });

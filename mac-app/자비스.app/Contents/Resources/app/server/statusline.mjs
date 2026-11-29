@@ -89,11 +89,13 @@ const chain = (command, input, ms = 2000) =>
   });
 
 async function main() {
-  setTimeout(() => process.exit(0), 4000).unref(); // never keep Claude Code waiting
+  let shown = 'Claude'; // what the watchdog prints if the work below is still not done: a line, never an empty status bar
+  setTimeout(() => { process.stdout.write(shown); process.exit(0); }, 4000).unref(); // never keep Claude Code waiting
   const raw = await readStdin();
   let parsed = null;
   try { parsed = JSON.parse(raw); } catch { /* bad input: print something harmless */ }
   const data = extract(parsed);
+  if (data) shown = format(data);
   if (data) { try { save(supportDir(), data); } catch { /* no file this time */ } }
   const chained = process.env.JARVIS_STATUSLINE_CHAIN ? await chain(process.env.JARVIS_STATUSLINE_CHAIN, raw) : '';
   process.stdout.write(chained.trim() ? chained : data ? format(data) : 'Claude');

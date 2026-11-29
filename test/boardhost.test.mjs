@@ -60,6 +60,7 @@ test('it starts the bundled board with its port and its own cache folder, output
   assert.deepEqual([s.cmd, s.args], ['/usr/bin/node', ['/app/board/server/server.mjs']]);
   assert.equal(s.opts.env.PORT, '5199');
   assert.equal(s.opts.env.FLOW_CACHE_DIR, '/sup/board-cache');
+  assert.equal(s.opts.env.JARVIS_PARENT_PID, String(process.pid), 'the board is told whose child it is, so it can end with the hub');
   assert.deepEqual(s.opts.stdio, ['ignore', 99, 99]);
   assert.ok(log.mkdirs.includes('/sup/board-cache'));
   assert.deepEqual(log.logs, ['/sup/board.log']);
@@ -151,4 +152,27 @@ test('an external board that goes away is taken over by check()', async () => {
   await host.check();
   assert.equal(host.state, 'managed');
   assert.equal(log.spawns.length, 1);
+});
+
+test('the board log is trimmed before every start (so it cannot grow without limit), and only before the log is opened', async () => {
+  const order = [];
+  const { host } = make({ trimLog: f => order.push(`trim ${f}`), openLog: f => { order.push(`open ${f}`); return 99; } });
+  await host.start();
+  assert.deepEqual(order, ['trim /sup/board.log', 'open /sup/board.log']);
+});
+
+test('the default log trimming keeps one old copy of a big log and ignores a missing one', async () => {
+  const { mkdtemp, writeFile, readdir } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'bh-'));
+  const f = join(dir, 'board.log');
+  const { host: h0 } = make({ logFile: f, openLog: () => 99 });
+  h0.trimLog(f); // no file yet: nothing happens
+  await writeFile(f, 'x'.repeat(1_200_000));
+  h0.trimLog(f);
+  assert.deepEqual((await readdir(dir)).sort(), ['board.log.old']);
+  await writeFile(f, 'small');
+  h0.trimLog(f);
+  assert.deepEqual((await readdir(dir)).sort(), ['board.log', 'board.log.old']);
 });

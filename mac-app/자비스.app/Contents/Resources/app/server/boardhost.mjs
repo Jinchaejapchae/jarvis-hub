@@ -4,13 +4,20 @@
 //     a few crashes in a short time instead of looping), and stopped when the hub stops.
 // The hub is the long-lived process, so this child lives exactly as long as the hub does (see make-mac-app.mjs for why).
 import { spawn as nodeSpawn } from 'node:child_process';
-import { existsSync, mkdirSync, openSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 /** The port of a local board address (http://localhost:5199), or null when the address is not this computer. */
 export function localPort(url) {
   const m = /^http:\/\/(?:localhost|127\.0\.0\.1):(\d{2,5})\/?$/.exec(String(url).trim());
   return m ? Number(m[1]) : null;
+}
+
+/** The board address that may be used: http://localhost:PORT (or 127.0.0.1), and not the hub's own port. Anything else (a javascript: URL,
+ *  another site, the hub itself) is replaced by the default. The page puts this address in an iframe, so it must never be trusted raw. */
+export function safeBoardUrl(url, hubPort, fallback = 'http://localhost:5199') {
+  const port = localPort(String(url ?? ''));
+  return port != null && port !== hubPort ? String(url).trim().replace(/\/$/, '') : fallback;
 }
 
 export const MAX_CRASHES = 5; // within CRASH_WINDOW_MS, then it stays down and says so
@@ -21,10 +28,10 @@ export class BoardHost {
   /** state: off | absent | external | managed | failed | stopped */
   constructor({
     serverFile, url, cacheDir, logFile, nodePath = process.execPath, enabled = true,
-    spawn = nodeSpawn, fetchFn = fetch, exists = existsSync, openLog = f => openSync(f, 'a'), mkdir = d => mkdirSync(d, { recursive: true }),
+    spawn = nodeSpawn, fetchFn = fetch, exists = existsSync, openLog = f => openSync(f, 'a'), trimLog = f => { try { if (statSync(f).size > 1_000_000) renameSync(f, `${f}.old`); } catch { /* no log yet */ } }, mkdir = d => mkdirSync(d, { recursive: true }),
     setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, killGraceMs = 3000,
   }) {
-    Object.assign(this, { serverFile, url, cacheDir, logFile, nodePath, enabled, spawn, fetchFn, exists, openLog, mkdir, setTimer, clearTimer, now, killGraceMs });
+    Object.assign(this, { serverFile, url, cacheDir, logFile, nodePath, enabled, spawn, fetchFn, exists, openLog, trimLog, mkdir, setTimer, clearTimer, now, killGraceMs });
     this.state = 'off';
     this.child = null;
     this.crashes = [];
@@ -74,9 +81,10 @@ export class BoardHost {
     const port = localPort(this.url);
     this.mkdir(this.cacheDir);
     this.mkdir(dirname(this.logFile));
+    this.trimLog(this.logFile); // one old copy is kept, so the log never grows without limit
     const fd = this.openLog(this.logFile);
     const child = this.spawn(this.nodePath, [this.serverFile], {
-      env: { ...process.env, PORT: String(port), FLOW_CACHE_DIR: this.cacheDir },
+      env: { ...process.env, PORT: String(port), FLOW_CACHE_DIR: this.cacheDir, JARVIS_PARENT_PID: String(process.pid) }, // the board ends itself if this hub is killed without warning
       stdio: ['ignore', fd, fd],
     });
     this.child = child;

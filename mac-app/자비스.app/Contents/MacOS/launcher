@@ -23,8 +23,9 @@ stop_server() {
   for pid in $(pgrep -f "index.mjs|server.mjs" 2>/dev/null); do
     cmd="$(ps -ww -p "$pid" -o command= 2>/dev/null)"
     case "$cmd" in
-      */Contents/Resources/app/server/index.mjs*) kill "$pid" 2>/dev/null && n=$((n+1)) ;;
-      */Contents/Resources/app/board/server/server.mjs*) kill "$pid" 2>/dev/null ;; # the board the hub started (the hub also stops it itself)
+      # node running exactly this app's server file: an editor or a stranger that only has the path in its command line is left alone
+      */node[[:space:]]*/Contents/Resources/app/server/index.mjs) kill "$pid" 2>/dev/null && n=$((n+1)) ;;
+      */node[[:space:]]*/Contents/Resources/app/board/server/server.mjs) kill "$pid" 2>/dev/null ;; # the board the hub started (the hub also stops it itself)
     esac
   done
   [ "$n" -gt 0 ]
@@ -48,18 +49,37 @@ if running; then
 fi
 
 # a start already under way (double click): do nothing, the first one opens the page
-if [ -d "$LOCK" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$LOCK" 2>/dev/null; fi
+# a lock left by a start whose process is gone, or by one that has been "starting" for 10 minutes, is removed; a slow first start
+# (the Node download) keeps its lock, so a second double click does nothing
+if [ -d "$LOCK" ]; then
+  OLD="$(cat "$LOCK/pid" 2>/dev/null)"
+  if { [ -n "$OLD" ] && ! kill -0 "$OLD" 2>/dev/null; } || [ -n "$(find "$LOCK" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -rf "$LOCK"; fi
+fi
 if ! mkdir "$LOCK" 2>/dev/null; then trace "launch: another start is under way, nothing to do"; exit 0; fi
+echo $$ > "$LOCK/pid"
 trace "launch: starting"
-trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+# only the start that owns the lock removes it
+trap '[ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"' EXIT
+# the logs are trimmed: one old copy is kept
+for f in "$TRACE" "$LOG"; do
+  SZ="$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
+  [ "${SZ:-0}" -gt 1000000 ] && mv -f "$f" "$f.old"
+done
 exec >>"$TRACE" 2>&1 </dev/null
+# some other program already answers on this port: say so now instead of waiting 30 seconds
+if curl -s --max-time 2 -o /dev/null "$URL/" 2>/dev/null; then
+  trace "port $PORT is used by another program"
+  note "포트 $PORT을(를) 다른 프로그램이 쓰고 있어 켤 수 없습니다."
+  exit 1
+fi
 
 NODE="${JARVIS_NODE:-}"
 for c in "$SUP/node/bin/node" "$HOME/Library/Application Support/OrderFlowBoard/node/bin/node"; do
   [ -z "$NODE" ] && [ -x "$c" ] && NODE="$c"
 done
 if [ -z "$NODE" ]; then
-  case "$(uname -m)" in arm64) A=darwin-arm64;; *) A=darwin-x64;; esac
+  # under Rosetta uname says x86_64 on an Apple Silicon Mac; this sysctl still tells the truth
+  if [ "$(uname -m)" = arm64 ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then A=darwin-arm64; else A=darwin-x64; fi
   trace "downloading node ($A)"
   note "처음 한 번만 Node를 받습니다 (약 45MB). 잠시만 기다려 주세요."
   mkdir -p "$SUP/node"

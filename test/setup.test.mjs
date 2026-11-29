@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, writeFile, stat } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, readdir, writeFile, stat, symlink, lstat, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { plan } from '../server/jarvis-claude-setup.mjs';
@@ -57,4 +57,41 @@ test('run: a missing settings.json is created; --yes skips the question; unreada
   assert.equal(b.status, 1);
   assert.equal(await readFile(join(broken, 'settings.json'), 'utf8'), '{ "a": ');
   assert.deepEqual((await readdir(broken)).filter(n => n !== 'settings.json'), []);
+});
+
+test('a settings.json that is a link stays a link: the file behind it is changed, with its backup next to it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'setup-'));
+  const real = join(dir, 'dotfiles'); await mkdir(real);
+  const target = join(real, 'settings.json');
+  await writeFile(target, JSON.stringify({ model: 'opus' }));
+  const cfg = join(dir, 'cc'); await mkdir(cfg);
+  await symlink(target, join(cfg, 'settings.json'));
+  const r = run(cfg, ['--yes']);
+  assert.equal(r.status, 0, r.stdout);
+  assert.ok((await lstat(join(cfg, 'settings.json'))).isSymbolicLink(), 'the link is still a link');
+  const after = JSON.parse(await readFile(target, 'utf8'));
+  assert.equal(after.model, 'opus');
+  assert.match(after.statusLine.command, /statusline\.mjs"$/);
+  assert.equal((await readdir(real)).filter(n => n.includes('backup')).length, 1);
+});
+
+test('what you change in settings.json while the question is open is kept', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'setup-'));
+  const file = join(dir, 'settings.json');
+  await writeFile(file, JSON.stringify({ model: 'opus' }));
+  const child = spawn(process.execPath, [SCRIPT], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir, JARVIS_HOME: join(dir, 'jh') }, stdio: ['pipe', 'pipe', 'ignore'] });
+  let out = '';
+  const asked = new Promise(res => child.stdout.on('data', c => { out += c; if (out.includes('(y/N)')) res(); }));
+  const closed = new Promise(res => child.on('close', res));
+  await asked;
+  await writeFile(file, JSON.stringify({ model: 'opus', theme: 'dark', permissions: { allow: ['Bash(ls)'] } }));
+  child.stdin.end('y\n');
+  await closed;
+  const after = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(after.theme, 'dark');
+  assert.deepEqual(after.permissions, { allow: ['Bash(ls)'] });
+  assert.match(after.statusLine.command, /statusline\.mjs"$/);
+  assert.match(out, /changed while you were deciding/);
+  const backups = (await readdir(dir)).filter(n => n.includes('backup'));
+  assert.equal(JSON.parse(await readFile(join(dir, backups[0]), 'utf8')).theme, 'dark', 'the backup holds the newer file');
 });

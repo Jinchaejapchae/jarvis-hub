@@ -282,3 +282,35 @@ test('/mcp: the order_flow_board tool really passes the board through the cut-do
   const broken = createMcp({ market: async () => [], claude: async () => ({}), board: async () => ({ running: false, error: 'Unexpected token <html>/Users/alice' }) });
   assert.ok(!JSON.stringify(await broken(rpc(3, 'tools/call', { name: 'order_flow_board' }))).includes('alice'));
 });
+
+test('the board address that reaches the page is always a plain local address on another port (javascript:, other sites and the hub itself are replaced)', async t => {
+  const s = await start(t);
+  const asked = async url => {
+    await writeFile(join(s.home, 'cfg.json'), JSON.stringify({ boardUrl: url }));
+    return (await (await s.call('/api/hub')).json()).board.url;
+  };
+  for (const bad of ['javascript:parent.__pwn=1', 'https://example.com', 'http://example.com:5199', `http://localhost:${s.port}`, 'data:text/html,x', 'http://localhost:5199@evil.com', ' ']) {
+    assert.equal(await asked(bad), 'http://localhost:5199', bad);
+  }
+  assert.equal(await asked('http://127.0.0.1:5400/'), 'http://127.0.0.1:5400');
+  // saving a bad one through the settings is refused too
+  for (const bad of ['javascript:alert(1)', `http://localhost:${s.port}`]) {
+    const r = await s.call('/api/config', post({ boardUrl: bad }, { 'x-jarvis': '1' }));
+    assert.equal(r.status, 400, bad);
+  }
+});
+
+test('/api/config: two saves at once both keep their field, and the file is never half-written', async t => {
+  const s = await start(t);
+  for (let round = 0; round < 15; round++) {
+    await writeFile(join(s.home, 'cfg.json'), '{}');
+    const [a, b] = await Promise.all([
+      s.call('/api/config', post({ vaultDir: s.vault }, { 'x-jarvis': '1' })),
+      s.call('/api/config', post({ boardUrl: `http://localhost:${5400 + round}` }, { 'x-jarvis': '1' })),
+    ]);
+    assert.deepEqual([a.status, b.status], [200, 200]);
+    const cfg = JSON.parse(await readFile(join(s.home, 'cfg.json'), 'utf8'));
+    assert.equal(cfg.vaultDir, s.vault, `round ${round}: vaultDir lost`);
+    assert.equal(cfg.boardUrl, `http://localhost:${5400 + round}`, `round ${round}: boardUrl lost`);
+  }
+});

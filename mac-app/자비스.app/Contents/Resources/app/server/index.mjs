@@ -1,11 +1,11 @@
 // 자비스 허브: one local page that gathers the market, the board, and the vault's to-dos.
 // Everything stays on this computer. The server listens on 127.0.0.1 only.
 import { createServer } from 'node:http';
-import { copyFile, readFile, mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, mkdir, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { boardHighlights } from './board.mjs';
-import { BoardHost } from './boardhost.mjs';
+import { BoardHost, safeBoardUrl } from './boardhost.mjs';
 import { UsageIndex, claudeDir, readQuota } from './claude.mjs';
 import { supportDir } from './statusline.mjs';
 import { createMcp } from './mcp.mjs';
@@ -27,9 +27,12 @@ async function readConfig(file) {
     return {};
   }
 }
+// written in one step (a reader never sees half a file)
 async function writeConfig(file, c) {
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify(c, null, 2));
+  const tmp = `${file}.${process.pid}.tmp`;
+  await writeFile(tmp, JSON.stringify(c, null, 2));
+  await rename(tmp, file);
 }
 
 const tilde = p => (p && p.startsWith(homedir()) ? `~${p.slice(homedir().length)}` : p);
@@ -60,18 +63,21 @@ const parseObject = text => {
 /** Builds the request handler. `deps` lets tests replace the network and the clock. */
 export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null } = {}) {
   const cfgFile = configPath(env);
+  // settings changes run one after the other: two at once would each read the old file and the second write would drop the first one's field
+  let queue = Promise.resolve();
+  const serial = fn => { const run = queue.then(fn, fn); queue = run.catch(() => {}); return run; };
   const hostOk = host => !!host && [`localhost:${port}`, `127.0.0.1:${port}`].includes(host);
 
   const mcp = createMcp({
     market: () => marketSnapshot(fetchFn, now()),
-    board: async () => { const cfg = await readConfig(cfgFile); return boardHighlights((cfg.boardUrl || env.JARVIS_BOARD || 'http://localhost:5199').replace(/\/$/, ''), fetchFn); },
+    board: async () => { const cfg = await readConfig(cfgFile); return boardHighlights(safeBoardUrl(cfg.boardUrl || env.JARVIS_BOARD, port), fetchFn); },
     claude: async () => { if (!usage) throw new Error('no index'); return usage.summary(); },
   });
 
   async function hub() {
     const cfg = await readConfig(cfgFile);
     const vault = await findVault(cfg.vaultDir, env);
-    const boardUrl = (cfg.boardUrl || env.JARVIS_BOARD || 'http://localhost:5199').replace(/\/$/, '');
+    const boardUrl = safeBoardUrl(cfg.boardUrl || env.JARVIS_BOARD, port);
     const [market, board, vaultInfo] = await Promise.all([
       marketSnapshot(fetchFn, now()),
       boardHighlights(boardUrl, fetchFn),
@@ -131,18 +137,21 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
       if (url.pathname === '/api/config' && req.method === 'POST') {
         if (req.headers['x-jarvis'] !== '1') return json(res, 403, { error: '허용되지 않은 요청입니다' });
         const body = parseObject(await readBody(req));
-        const cfg = await readConfig(cfgFile);
-        if (typeof body.vaultDir === 'string' && body.vaultDir.trim()) {
-          const dir = resolve(body.vaultDir.trim().replace(/^~(?=$|\/)/, homedir()));
-          if (!(await isVault(dir))) return json(res, 400, { error: '그 폴더에 00-Index.md가 없습니다. 볼트(vault) 폴더를 알려 주세요' });
-          cfg.vaultDir = dir;
-        }
-        if (typeof body.boardUrl === 'string' && body.boardUrl.trim()) {
-          if (!/^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}\/?$/.test(body.boardUrl.trim())) return json(res, 400, { error: '보드 주소는 http://localhost:포트 형식이어야 합니다' });
-          cfg.boardUrl = body.boardUrl.trim();
-        }
-        await writeConfig(cfgFile, cfg);
-        return json(res, 200, { ok: true });
+        const result = await serial(async () => {
+          const cfg = await readConfig(cfgFile);
+          if (typeof body.vaultDir === 'string' && body.vaultDir.trim()) {
+            const dir = resolve(body.vaultDir.trim().replace(/^~(?=$|\/)/, homedir()));
+            if (!(await isVault(dir))) return { status: 400, error: '그 폴더에 00-Index.md가 없습니다. 볼트(vault) 폴더를 알려 주세요' };
+            cfg.vaultDir = dir;
+          }
+          if (typeof body.boardUrl === 'string' && body.boardUrl.trim()) {
+            if (safeBoardUrl(body.boardUrl, port, null) === null) return { status: 400, error: '보드 주소는 http://localhost:포트 형식이어야 하고, 허브 자신의 포트일 수 없습니다' };
+            cfg.boardUrl = body.boardUrl.trim();
+          }
+          await writeConfig(cfgFile, cfg);
+          return { status: 200 };
+        });
+        return result.error ? json(res, result.status, { error: result.error }) : json(res, 200, { ok: true });
       }
 
       if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: '지원하지 않는 요청입니다' });
@@ -182,7 +191,7 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
   // The board that ships inside this app (Contents/Resources/app/board). JARVIS_MANAGE_BOARD=0 turns the hosting off.
   const boardHost = new BoardHost({
     serverFile: process.env.JARVIS_BOARD_SERVER ?? resolve(HERE, '..', 'board', 'server', 'server.mjs'),
-    url: (cfg.boardUrl || process.env.JARVIS_BOARD || 'http://localhost:5199').replace(/\/$/, ''),
+    url: safeBoardUrl(cfg.boardUrl || process.env.JARVIS_BOARD, port),
     cacheDir: join(sup, 'board-cache'),
     logFile: join(sup, 'board.log'),
     enabled: process.env.JARVIS_MANAGE_BOARD !== '0' && cfg.manageBoard !== false,

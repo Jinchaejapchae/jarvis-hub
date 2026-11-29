@@ -765,12 +765,12 @@ function handleApi(path, query, store2, ifNoneMatch) {
         name: "Global Order Flow API",
         version: VERSION,
         endpoints: {
-          "/api/health": "what is loaded and when it last refreshed",
-          "/api/flow/{kr|us|crypto}": "the board: sectors, every name with its side, build-up, checks and levels",
-          "/api/flow/{market}?side=bullish&minChecks=4&limit=10": "filtered setups (also: buildUp, sector, fresh=true)",
-          "/api/flow/{market}?format=text": "a plain-text brief to paste into an AI chat",
-          "/api/flow/{market}/{SYMBOL}": "one name in full, with 5-minute candles",
-          "/api/market/{market}": "the raw market file the board is drawn from"
+          "/api/health": "\uBB34\uC5C7\uC774 \uBD88\uB7EC\uC640\uC838 \uC788\uACE0 \uB9C8\uC9C0\uB9C9\uC73C\uB85C \uC5B8\uC81C \uAC31\uC2E0\uB410\uB294\uC9C0",
+          "/api/flow/{kr|us|crypto}": "\uBCF4\uB4DC: \uC5C5\uC885, \uBAA8\uB4E0 \uC885\uBAA9\uC758 \uBC29\uD5A5\xB7\uB9E4\uC9D1/\uBD84\uC0B0\xB7\uD655\uC2E0 \uCCB4\uD06C\xB7\uAC00\uACA9\uB300",
+          "/api/flow/{market}?side=bullish&minChecks=4&limit=10": "\uC870\uAC74\uC73C\uB85C \uAC70\uB978 \uC885\uBAA9 (buildUp, sector, fresh=true\uB3C4 \uAC00\uB2A5)",
+          "/api/flow/{market}?format=text": "AI \uB300\uD654\uCC3D\uC5D0 \uBD99\uC5EC \uB123\uC744 \uAE00\uB85C \uB41C \uC694\uC57D",
+          "/api/flow/{market}/{SYMBOL}": "\uD55C \uC885\uBAA9\uC758 \uC804\uCCB4 \uC815\uBCF4\uC640 5\uBD84 \uCE94\uB4E4",
+          "/api/market/{market}": "\uBCF4\uB4DC\uB97C \uADF8\uB9AC\uB294 \uC6D0\uBCF8 \uC2DC\uC7A5 \uD30C\uC77C"
         },
         parameters: {
           window: { kr: WINDOWS.kr.map((w) => w.id), us: WINDOWS.us.map((w) => w.id), crypto: WINDOWS.crypto.map((w) => w.id) },
@@ -840,7 +840,7 @@ function handleApi(path, query, store2, ifNoneMatch) {
     }
     const buildUp = query.get("buildUp");
     if (buildUp) {
-      const codes = buildUp.split(",").map((s) => s.trim().toUpperCase());
+      const codes = buildUp.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
       const bad = codes.filter((c) => !(c in BUILDUPS));
       if (bad.length) return error(400, `\uC54C \uC218 \uC5C6\uB294 buildUp ${bad.join(", ")}; ${Object.keys(BUILDUPS).join(", ")} \uC911\uC5D0\uC11C \uACE0\uB974\uC138\uC694`);
       filters.buildUp = codes;
@@ -909,6 +909,26 @@ function loadConfig(env = process.env, file = resolve(ROOT, "flow.config.json"))
   cfg2.cryptoFile = env.FLOW_CRYPTO_FILE ? resolve(env.FLOW_CRYPTO_FILE) : cfg2.cryptoFile;
   if (env.FLOW_CACHE_DIR) cfg2.cacheDir = resolve(env.FLOW_CACHE_DIR);
   return cfg2;
+}
+
+// server/parentwatch.ts
+function watchParent(pid, onGone, { everyMs = 5e3, alive = (p) => {
+  try {
+    process.kill(p, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}, setTimer = setInterval } = {}) {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  const t = setTimer(() => {
+    if (!alive(pid)) {
+      clearInterval(t);
+      onGone();
+    }
+  }, everyMs);
+  t.unref?.();
+  return t;
 }
 
 // server/store.ts
@@ -1664,7 +1684,7 @@ function demoCrypto(now = Date.now(), count = 60) {
       options: sym === "BTC" || sym === "ETH" ? demoStrikes(last, r, sym === "BTC" ? 2e3 : 100) : null
     };
   });
-  return { market: "crypto", source: "Demo market", live: true, note: "simulated prices", asOf, benchmark: "BTC", assets };
+  return { market: "crypto", source: "\uC2DC\uC5F0 \uC2DC\uC7A5", live: true, note: "\uAC00\uC0C1 \uAC00\uACA9", asOf, benchmark: "BTC", assets };
 }
 function demoStrikes(spot, r, step) {
   const strikes = [];
@@ -1848,10 +1868,10 @@ function demoUs(now = Date.now()) {
   const marketOpen = now >= session.open && now < session.close;
   return {
     market: "us",
-    source: "Demo session",
+    source: "\uC2DC\uC5F0 \uC7A5",
     live: marketOpen,
     marketOpen,
-    note: "simulated prices",
+    note: "\uAC00\uC0C1 \uAC00\uACA9",
     asOf,
     session: { open: session.open, close: session.close },
     sessionDate: session.date,
@@ -3449,7 +3469,7 @@ var Store = class {
       const tick = Math.floor(now / DEMO_TICK) * DEMO_TICK;
       if (market === "kr") return { data: null, version: "demo-kr", status: { mode: "demo", phase: "off", message: "\uD55C\uAD6D \uBCF4\uB4DC\uC5D0\uB294 \uAC00\uC0C1 \uC2DC\uC138(\uB370\uBAA8)\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4" } };
       const data = market === "us" ? demoUs(tick) : demoCrypto(tick, 60);
-      return { data, version: `demo-${tick}`, status: { mode: "demo", phase: "ready", message: "demo mode (simulated prices)", source: data.source, marketOpen: data.marketOpen } };
+      return { data, version: `demo-${tick}`, status: { mode: "demo", phase: "ready", message: "\uC2DC\uC5F0 \uBAA8\uB4DC (\uAC00\uC0C1 \uAC00\uACA9)", source: data.source, marketOpen: data.marketOpen } };
     }
     if (market === "us" && this.us) {
       const firstLoad = this.us.status.phase === "loading" && !this.us.status.fromCache;
@@ -3465,7 +3485,7 @@ var Store = class {
       const data = this.crypto.marketData();
       return { data, version: `crypto-${this.crypto.version}`, status: cryptoStatus(this.crypto.status) };
     }
-    return { data: null, version: "none", status: { mode: "off", phase: "off", message: "no source" } };
+    return { data: null, version: "none", status: { mode: "off", phase: "off", message: "\uB370\uC774\uD130 \uCD9C\uCC98\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4" } };
   }
   /** The computed board for a market, window and universe (cached per data version). */
   flow(market, windowId, universe) {
@@ -3550,7 +3570,7 @@ async function onApi(req, res, url) {
     return;
   }
   if (req.method !== "GET" && req.method !== "HEAD") {
-    send(req, res, 405, JSON.stringify({ error: "only GET" }), TYPES[".json"], cors);
+    send(req, res, 405, JSON.stringify({ error: "GET\uB9CC \uC9C0\uC6D0\uD569\uB2C8\uB2E4" }), TYPES[".json"], cors);
     return;
   }
   try {
@@ -3565,7 +3585,7 @@ async function onApi(req, res, url) {
     else send(req, res, r.status, JSON.stringify(r.body, null, url.searchParams.has("pretty") ? 2 : 0), TYPES[".json"], headers);
   } catch (e) {
     log(`API error on ${url.pathname}: ${e instanceof Error ? e.stack : e}`);
-    send(req, res, 500, JSON.stringify({ error: "something went wrong; see the server log" }), TYPES[".json"], cors);
+    send(req, res, 500, JSON.stringify({ error: "\uBB38\uC81C\uAC00 \uC0DD\uACBC\uC2B5\uB2C8\uB2E4. \uC11C\uBC84 \uB85C\uADF8\uB97C \uD655\uC778\uD558\uC138\uC694" }), TYPES[".json"], cors);
   }
 }
 function onStatic(req, res, url) {
@@ -3573,17 +3593,17 @@ function onStatic(req, res, url) {
   try {
     decoded = decodeURIComponent(url.pathname);
   } catch {
-    send(req, res, 400, "Bad request", TYPES[".txt"]);
+    send(req, res, 400, "\uC798\uBABB\uB41C \uC694\uCCAD\uC785\uB2C8\uB2E4", TYPES[".txt"]);
     return;
   }
   let path = normalize(join(dist, decoded));
   if (path !== dist && !path.startsWith(dist + sep)) {
-    send(req, res, 403, "Forbidden", TYPES[".txt"]);
+    send(req, res, 403, "\uD5C8\uC6A9\uB418\uC9C0 \uC54A\uC740 \uC8FC\uC18C\uC785\uB2C8\uB2E4", TYPES[".txt"]);
     return;
   }
   if (!existsSync(path) || statSync(path).isDirectory()) path = join(dist, "index.html");
   if (!existsSync(path)) {
-    send(req, res, 500, 'The board has not been built yet. Run "npm start" (it builds first) or "npm run dev".', TYPES[".txt"]);
+    send(req, res, 500, '\uBCF4\uB4DC \uD654\uBA74\uC774 \uC544\uC9C1 \uB9CC\uB4E4\uC5B4\uC9C0\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. "npm start"(\uBA3C\uC800 \uB9CC\uB4E0 \uB4A4 \uCF2D\uB2C8\uB2E4) \uB610\uB294 "npm run dev"\uB97C \uC2E4\uD589\uD558\uC138\uC694.', TYPES[".txt"]);
     return;
   }
   const ext = extname(path);
@@ -3614,7 +3634,7 @@ async function main() {
       else onStatic(req, res, url);
     } catch (e) {
       log(`Bad request ${JSON.stringify(req.url)}: ${e instanceof Error ? e.message : e}`);
-      if (!res.headersSent) send(req, res, 400, "Bad request", TYPES[".txt"]);
+      if (!res.headersSent) send(req, res, 400, "\uC798\uBABB\uB41C \uC694\uCCAD\uC785\uB2C8\uB2E4", TYPES[".txt"]);
       else res.destroy();
     }
   });
@@ -3644,5 +3664,8 @@ Port ${cfg.port} is already in use. Close the other app, or start on another por
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+  if (process.env.JARVIS_PARENT_PID) watchParent(Number(process.env.JARVIS_PARENT_PID), () => {
+    void shutdown();
+  });
 }
 void main();
