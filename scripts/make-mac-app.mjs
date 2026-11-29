@@ -99,42 +99,41 @@ if [ -d "$LOCK" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; 
 if ! mkdir "$LOCK" 2>/dev/null; then trace "launch: another start is under way, nothing to do"; exit 0; fi
 trace "launch: starting"
 
-# everything slow happens in a detached worker, so the app itself ends right away; what it does is traced
-(
-  set -o pipefail
-  trap 'rmdir "$LOCK" 2>/dev/null' EXIT
-  NODE="\${JARVIS_NODE:-}"
-  for c in "$SUP/node/bin/node" "$HOME/Library/Application Support/OrderFlowBoard/node/bin/node"; do
-    [ -z "$NODE" ] && [ -x "$c" ] && NODE="$c"
-  done
-  if [ -z "$NODE" ]; then
-    case "$(uname -m)" in arm64) A=darwin-arm64;; *) A=darwin-x64;; esac
-    trace "downloading node ($A)"
-    note "처음 한 번만 Node를 받습니다 (약 45MB). 잠시만 기다려 주세요."
-    mkdir -p "$SUP/node"
-    if ! curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-$A.tar.gz" | tar -xz -C "$SUP/node" --strip-components=1 || [ ! -x "$SUP/node/bin/node" ]; then
-      trace "node download failed"
-      osascript -e "display dialog \\"Node를 받지 못했습니다. 인터넷 연결을 확인하고 다시 열어 주세요.\\" buttons {\\"확인\\"} with title \\"$TITLE\\"" >/dev/null 2>&1
-      rm -rf "$SUP/node"; exit 1
-    fi
-    NODE="$SUP/node/bin/node"
+# The app stays until the page is open (a few seconds). It must NOT hand this to a background helper: when the app
+# ends, macOS ends the processes it started (seen in launcher.log as "Terminated: 15"). The server is not at risk, it is a
+# launchd job of its own; only the waiting and the browser opening have to happen while this app is still alive.
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+exec >>"$TRACE" 2>&1 </dev/null
+NODE="\${JARVIS_NODE:-}"
+for c in "$SUP/node/bin/node" "$HOME/Library/Application Support/OrderFlowBoard/node/bin/node"; do
+  [ -z "$NODE" ] && [ -x "$c" ] && NODE="$c"
+done
+if [ -z "$NODE" ]; then
+  case "$(uname -m)" in arm64) A=darwin-arm64;; *) A=darwin-x64;; esac
+  trace "downloading node ($A)"
+  note "처음 한 번만 Node를 받습니다 (약 45MB). 잠시만 기다려 주세요."
+  mkdir -p "$SUP/node"
+  if ! ( set -o pipefail; curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-$A.tar.gz" | tar -xz -C "$SUP/node" --strip-components=1 ) || [ ! -x "$SUP/node/bin/node" ]; then
+    trace "node download failed"
+    osascript -e "display dialog \\"Node를 받지 못했습니다. 인터넷 연결을 확인하고 다시 열어 주세요.\\" buttons {\\"확인\\"} with title \\"$TITLE\\"" >/dev/null 2>&1
+    rm -rf "$SUP/node"; exit 1
   fi
-  trace "node: $NODE"
-  if start_with_launchd "$NODE" "$APP/server/index.mjs" "$LOG" "$PORT"; then trace "started through launchd"; else trace "launchd start failed, using a detached node"; start_detached "$NODE" "$APP/server/index.mjs" "$LOG"; fi
-  for i in $(seq 1 12); do running && break; sleep 1; done
-  if ! running; then
-    trace "no answer after launchd start; trying a detached node"
-    start_detached "$NODE" "$APP/server/index.mjs" "$LOG"
-  fi
-  for i in $(seq 1 30); do
-    if running; then trace "answering; opening the page"; open "$URL"; exit 0; fi
-    sleep 1
-  done
-  trace "the hub never answered"
-  note "자비스 허브가 켜지지 않았습니다. server.log와 launcher.log를 확인하세요."
-) >>"$TRACE" 2>&1 </dev/null &
-disown
-exit 0
+  NODE="$SUP/node/bin/node"
+fi
+trace "node: $NODE"
+if start_with_launchd "$NODE" "$APP/server/index.mjs" "$LOG" "$PORT"; then trace "started through launchd"; else trace "launchd start failed, using a detached node"; start_detached "$NODE" "$APP/server/index.mjs" "$LOG"; fi
+for i in $(seq 1 12); do running && break; sleep 1; done
+if ! running; then
+  trace "no answer after launchd start; trying a detached node"
+  start_detached "$NODE" "$APP/server/index.mjs" "$LOG"
+fi
+for i in $(seq 1 30); do
+  if running; then trace "answering; opening the page"; open "$URL"; exit 0; fi
+  sleep 1
+done
+trace "the hub never answered"
+note "자비스 허브가 켜지지 않았습니다. server.log와 launcher.log를 확인하세요."
+exit 1
 `;
 writeFileSync(resolve(app, 'Contents/MacOS/launcher'), launcher);
 chmodSync(resolve(app, 'Contents/MacOS/launcher'), 0o755);
