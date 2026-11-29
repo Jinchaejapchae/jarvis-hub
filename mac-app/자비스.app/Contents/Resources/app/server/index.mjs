@@ -8,6 +8,7 @@ import { boardHighlights } from './board.mjs';
 import { BoardHost } from './boardhost.mjs';
 import { UsageIndex, claudeDir, readQuota } from './claude.mjs';
 import { supportDir } from './statusline.mjs';
+import { createMcp } from './mcp.mjs';
 import { marketSnapshot } from './market.mjs';
 import { appendMemo, findVault, gitState, isVault, nextSteps, recentDaily } from './vault.mjs';
 
@@ -61,6 +62,12 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
   const cfgFile = configPath(env);
   const hostOk = host => !!host && [`localhost:${port}`, `127.0.0.1:${port}`].includes(host);
 
+  const mcp = createMcp({
+    market: () => marketSnapshot(fetchFn, now()),
+    board: async () => { const cfg = await readConfig(cfgFile); return boardHighlights((cfg.boardUrl || env.JARVIS_BOARD || 'http://localhost:5199').replace(/\/$/, ''), fetchFn); },
+    claude: async () => { if (!usage) throw new Error('no index'); return usage.summary(); },
+  });
+
   async function hub() {
     const cfg = await readConfig(cfgFile);
     const vault = await findVault(cfg.vaultDir, env);
@@ -96,6 +103,19 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
         // shown to the person who pastes it into settings.json: $HOME instead of the real home folder, so no account name is sent
         const home = p => (p.startsWith(homedir() + sep) ? `$HOME${p.slice(homedir().length)}` : p);
         return json(res, 200, { available: true, ...summary, quota, statusline: { command: `"${home(process.execPath)}" "${home(join(dir, 'statusline.mjs'))}"` } });
+      }
+
+      // The hub as a read-only MCP server (for Antigravity and the like). A browser page on another site must not reach it:
+      // the Host check above stops DNS rebinding, and any Origin that is not this computer's own page is refused here.
+      if (url.pathname === '/mcp') {
+        if (req.method !== 'POST') return json(res, 405, { error: 'POST만 받습니다' }, { allow: 'POST' });
+        const origin = req.headers.origin;
+        if (origin !== undefined && ![`http://localhost:${port}`, `http://127.0.0.1:${port}`].includes(origin)) return json(res, 403, { error: '허용되지 않은 출처입니다' });
+        let body;
+        try { body = JSON.parse((await readBody(req, 100_000)) || 'null'); } catch (e) { if (e.status === 413) throw e; return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }
+        const reply = await mcp(body);
+        if (reply === null) { res.writeHead(202, { 'cache-control': 'no-store' }); return res.end(); }
+        return json(res, 200, reply);
       }
 
       if (url.pathname === '/api/memo' && req.method === 'POST') {

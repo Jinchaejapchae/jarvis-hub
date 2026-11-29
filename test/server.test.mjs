@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import http, { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ const fakeFetch = async url => String(url).includes('localhost:5199')
   ? { ok: true, status: 200, json: async () => ({ marketOpen: true, results: [] }) }
   : { ok: true, status: 200, json: async () => chart };
 
-async function start(t, withVault = true, boardHost = null, usage = null) {
+async function start(t, withVault = true, boardHost = null, usage = null, envOverride = {}) {
   resetMarketCache();
   const home = await mkdtemp(join(tmpdir(), 'jh-'));
   const vault = join(home, 'vault');
@@ -22,7 +22,7 @@ async function start(t, withVault = true, boardHost = null, usage = null) {
     await writeFile(join(vault, '00-Index.md'), '# I\n');
     await writeFile(join(vault, '04-Daily', '2026-11-28.md'), '# d\n\n## Index\n- 한 일\n\n## 내일 이어서\n- 할 일\n');
   }
-  const env = { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: withVault ? vault : join(home, 'none') };
+  const env = { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: withVault ? vault : join(home, 'none'), ...envOverride };
   const server = createServer();
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
@@ -192,4 +192,58 @@ test('/api/claude refuses a foreign Host like every other route', async t => {
   const { request } = await import('node:http');
   const code = await new Promise(res => request({ host: '127.0.0.1', port: s.port, path: '/api/claude', headers: { host: 'evil.example.com' } }, r => res(r.statusCode)).end());
   assert.equal(code, 403);
+});
+
+// ---- the hub as a read-only MCP server ----
+const rpc = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
+
+test('/mcp: initialize, list tools, call them; only market, board and Claude counts come back (no vault, no project names)', async t => {
+  const s = await start(t, true, null, { summary: async () => ({ working: 1, sessions: [{ project: 'SECRET-PROJECT', id: 'abcd1234', model: 'claude-opus-5-5', state: 'working', ageSec: 3, costUsd: 9 }], windows: { h5: [], today: [], d7: [] }, limit: { blocked: false } }) });
+  const init = await (await s.call('/mcp', post(rpc(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'x', version: '1' } })))).json();
+  assert.equal(init.result.protocolVersion, '2025-06-18');
+  assert.equal(init.result.serverInfo.name, 'jarvis-hub');
+  const note = await s.call('/mcp', post({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+  assert.equal(note.status, 202);
+  const list = await (await s.call('/mcp', post(rpc(2, 'tools/list')))).json();
+  assert.deepEqual(list.result.tools.map(x => x.name), ['market_snapshot', 'order_flow_board', 'claude_usage']);
+  let all = '';
+  for (const [i, name] of ['market_snapshot', 'order_flow_board', 'claude_usage'].entries()) {
+    const r = await (await s.call('/mcp', post(rpc(10 + i, 'tools/call', { name, arguments: {} })))).json();
+    assert.ok(!r.result.isError, name);
+    all += r.result.content[0].text;
+  }
+  assert.ok(all.length > 20);
+  for (const secret of ['SECRET-PROJECT', 'abcd1234', 'Daily', '한 일', '할 일', s.vault, 'costUsd']) assert.ok(!all.includes(secret), `leaked ${secret}`);
+});
+
+test('/mcp: unknown tool or method are errors, a batch works, bad JSON is a parse error, a tool that fails says so without details', async t => {
+  const s = await start(t, true, null, { summary: async () => { throw new Error('/Users/alice/secret path'); } });
+  assert.equal((await (await s.call('/mcp', post(rpc(1, 'tools/call', { name: 'write_file' })))).json()).error.code, -32602);
+  assert.equal((await (await s.call('/mcp', post(rpc(2, 'resources/list')))).json()).error.code, -32601);
+  const batch = await (await s.call('/mcp', post([rpc(3, 'ping'), rpc(4, 'tools/list')]))).json();
+  assert.equal(batch.length, 2);
+  const bad = await s.call('/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{nope' });
+  assert.equal(bad.status, 400);
+  const failed = await (await s.call('/mcp', post(rpc(5, 'tools/call', { name: 'claude_usage' })))).json();
+  assert.equal(failed.result.isError, true);
+  assert.ok(!JSON.stringify(failed).includes('alice'));
+});
+
+test('/mcp: only POST, only from this computer (Host and Origin), and not too big', async t => {
+  const s = await start(t);
+  assert.equal((await s.call('/mcp')).status, 405);
+  assert.equal((await s.call('/mcp', post(rpc(1, 'ping'), { origin: 'https://evil.example' }))).status, 403);
+  assert.equal((await s.call('/mcp', post(rpc(1, 'ping'), { origin: `http://localhost:${s.port}` }))).status, 200);
+  const foreign = await new Promise(r => { const q = http.request({ host: '127.0.0.1', port: s.port, path: '/mcp', method: 'POST', headers: { host: 'evil.example', 'content-type': 'application/json' } }, x => { x.resume(); r(x.statusCode); }); q.end(JSON.stringify(rpc(1, 'ping'))); });
+  assert.equal(foreign, 403);
+  const big = await s.call('/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: { pad: 'x'.repeat(120_000) } }) });
+  assert.equal(big.status, 413);
+});
+
+test('/api/claude: a support folder inside the home folder is shown as $HOME/... (the account name is not sent)', async t => {
+  const inHome = join(homedir(), '.jarvis-test-never-created');
+  const s = await start(t, true, null, { summary: async () => ({ working: 0, sessions: [], windows: { h5: [], today: [], d7: [] }, limit: { blocked: false } }) }, { JARVIS_HOME: inHome });
+  const d = await (await s.call('/api/claude')).json();
+  assert.ok(d.statusline.command.includes('"$HOME/.jarvis-test-never-created/statusline.mjs"'), d.statusline.command);
+  assert.ok(!d.statusline.command.includes(homedir() + '/.jarvis'), 'no real home path');
 });

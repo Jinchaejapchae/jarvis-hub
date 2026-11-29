@@ -66,3 +66,18 @@ node scripts/make-icon.mjs   # 아이콘 다시 그리기 (Playwright 필요)
 
 - 다른 웹사이트가 이 서버를 건드리지 못하도록 `Host` 검사와 `x-jarvis` 헤더 검사를 합니다. 메모와 설정 저장은 이 앱의 화면에서만 됩니다.
 - 볼트에는 **쓰기만** 하고 커밋·푸시는 절대 하지 않습니다. 올리는 것은 사용자가 승인한 뒤 Claude가 합니다.
+
+## 자비스를 MCP 서버로 쓰기 (읽기 전용)
+
+`POST http://localhost:5290/mcp` (JSON-RPC, streamable HTTP). Antigravity 같은 MCP 클라이언트가 자비스에 물어볼 수 있습니다.
+
+- 도구 3개: `market_snapshot`(시세), `order_flow_board`(보드 하이라이트), `claude_usage`(모델, 처리 중 여부, 토큰 수. 프로젝트 이름과 경로는 뺌).
+- 볼트(노트, 할 일, 경로)는 일부러 주지 않습니다. 도구가 돌려준 내용은 상대편 모델(Antigravity라면 Google)이 읽습니다.
+- 쓰기 도구, 명령 실행, 설정 변경은 없습니다. localhost에서, 이 컴퓨터의 Origin만 받습니다.
+- Antigravity 설정(`~/.gemini/config/mcp_config.json`)에 넣을 내용:
+
+```json
+{ "mcpServers": { "jarvis": { "serverUrl": "http://localhost:5290/mcp" } } }
+```
+
+자비스가 켜져 있을 때만 연결됩니다. 위 경로와 키 이름은 Antigravity 문서를 요약해 확인한 것이라, 안 되면 Antigravity의 최신 문서를 보세요.
