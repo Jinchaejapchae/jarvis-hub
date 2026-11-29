@@ -247,3 +247,37 @@ test('/api/claude: a support folder inside the home folder is shown as $HOME/...
   assert.ok(d.statusline.command.includes('"$HOME/.jarvis-test-never-created/statusline.mjs"'), d.statusline.command);
   assert.ok(!d.statusline.command.includes(homedir() + '/.jarvis'), 'no real home path');
 });
+
+test('/mcp: notifications are never answered (alone or in a batch), odd ids and versions are handled by the rules', async t => {
+  const s = await start(t);
+  assert.equal((await s.call('/mcp', post({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'x' } }))).status, 202);
+  assert.equal((await s.call('/mcp', post([{ jsonrpc: '2.0', method: 'ping' }, { jsonrpc: '2.0', method: 'tools/list' }]))).status, 202);
+  const mixed = await (await s.call('/mcp', post([{ jsonrpc: '2.0', method: 'ping' }, rpc(7, 'ping')]))).json();
+  assert.deepEqual(mixed.map(x => x.id), [7]);
+  for (const id of [{ a: 1 }, true, null]) assert.equal((await (await s.call('/mcp', post({ jsonrpc: '2.0', id, method: 'ping' }))).json()).error.code, -32600);
+  assert.equal((await (await s.call('/mcp', post(rpc(1, 'initialize', { protocolVersion: 'evil' })))).json()).result.protocolVersion, '2025-06-18');
+  assert.equal((await (await s.call('/mcp', post(rpc(1, 'initialize', { protocolVersion: '2024-11-05' })))).json()).result.protocolVersion, '2024-11-05');
+  assert.equal((await s.call('/mcp', post(rpc(1, 'ping'), {}))).status, 200, 'no Origin header (a command line client) is fine');
+  assert.equal((await s.call('/mcp', post(rpc(1, 'ping'), { origin: 'null' }))).status, 403);
+});
+
+test('/mcp: whatever the board sends is cut down to numbers and short names (no paths, tokens, error text)', async () => {
+  const { boardPublic } = await import('../server/mcp.mjs');
+  const out = boardPublic({ running: true, marketOpen: 1, asOf: '/Users/alice/x', sessionDate: '2026-11-27', counts: { total: 5, path: '/Users/alice/vault', token: 'sk-123', ok: 'yes' }, up: [{ symbol: '005930', name: '삼성전자', sector: '/etc/passwd', changePct: 1.5, price: 'x', label: '<script>' }], down: 'nope', error: 'Unexpected token <html>/Users/alice' });
+  const all = JSON.stringify(out);
+  for (const bad of ['alice', 'sk-123', '/etc', 'script', 'passwd']) assert.ok(!all.includes(bad), bad);
+  assert.deepEqual([out.asOf, out.sessionDate, out.counts, out.up[0].symbol, out.up[0].name, out.up[0].changePct, out.up[0].price, out.down], [null, '2026-11-27', { total: 5 }, '005930', '삼성전자', 1.5, null, []]);
+  assert.deepEqual(boardPublic({ running: false, error: '/Users/alice' }), { running: false });
+});
+
+test('/mcp: the order_flow_board tool really passes the board through the cut-down (not just the helper)', async () => {
+  const { createMcp } = await import('../server/mcp.mjs');
+  const handle = createMcp({ market: async () => [], claude: async () => ({}), board: async () => ({ running: true, asOf: '/Users/alice/x', counts: { token: 'sk-123' }, up: [], down: [] }) });
+  const r = await handle(rpc(1, 'tools/call', { name: 'order_flow_board' }));
+  const out = r.result.content[0].text;
+  assert.ok(!out.includes('alice') && !out.includes('sk-123'), out);
+  const fail = await handle(rpc(2, 'tools/call', { name: 'order_flow_board' }));
+  assert.ok(fail);
+  const broken = createMcp({ market: async () => [], claude: async () => ({}), board: async () => ({ running: false, error: 'Unexpected token <html>/Users/alice' }) });
+  assert.ok(!JSON.stringify(await broken(rpc(3, 'tools/call', { name: 'order_flow_board' }))).includes('alice'));
+});
