@@ -51,6 +51,26 @@ button { font: inherit; background: var(--accent); color: var(--card); border: 0
 .cfg { display: grid; gap: 10px; margin-top: 12px; }
 .cfg label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 summary { cursor: pointer; font-weight: 600; }
+.sessions { list-style: none; margin: 8px 0 12px; padding: 0; }
+.sessions li { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; padding: 7px 0; border-top: 1px solid var(--line); align-items: center; }
+.sessions li:first-child { border-top: 0; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.dot.working { background: #2fa75a; animation: pulse 1.4s ease-in-out infinite; }
+.dot.stalled { background: #d6a21a; }
+@keyframes pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .dot.working { animation: none; } }
+.chip.model { font-size: 12px; padding: 2px 10px; }
+.quota { display: grid; gap: 10px; margin: 6px 0 10px; }
+.qrow { display: grid; grid-template-columns: 90px 1fr auto; gap: 10px; align-items: center; font-size: 13px; }
+@media (max-width: 560px) { .qrow { grid-template-columns: 74px 1fr; } .qrow > span:last-child { grid-column: 1 / -1; } }
+.bar { height: 10px; background: var(--chip); border-radius: 999px; overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--down); border-radius: 999px; }
+.bar > i.hot { background: var(--up); }
+.usage { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 10px; font-variant-numeric: tabular-nums; }
+.usage th, .usage td { text-align: right; padding: 5px 6px; border-top: 1px solid var(--line); }
+.usage th:first-child, .usage td:first-child { text-align: left; }
+.how { margin: 6px 0; }
+.how pre { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; overflow-x: auto; font-size: 12px; user-select: all; white-space: pre-wrap; word-break: break-all; }
 .tabs { max-width: 1100px; margin: 0 auto; padding: 4px 20px 0; display: flex; gap: 8px; }
 .tab { background: var(--chip); color: var(--ink); border-radius: 999px; padding: 6px 16px; }
 .tab.on { background: var(--accent); color: var(--card); }

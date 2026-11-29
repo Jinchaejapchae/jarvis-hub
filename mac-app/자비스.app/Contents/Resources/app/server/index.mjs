@@ -1,11 +1,12 @@
 // 자비스 허브: one local page that gathers the market, the board, and the vault's to-dos.
 // Everything stays on this computer. The server listens on 127.0.0.1 only.
 import { createServer } from 'node:http';
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { boardHighlights } from './board.mjs';
 import { BoardHost } from './boardhost.mjs';
+import { UsageIndex, claudeDir, readQuota } from './claude.mjs';
 import { marketSnapshot } from './market.mjs';
 import { appendMemo, findVault, gitState, isVault, nextSteps, recentDaily } from './vault.mjs';
 
@@ -55,7 +56,7 @@ const parseObject = text => {
 };
 
 /** Builds the request handler. `deps` lets tests replace the network and the clock. */
-export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null } = {}) {
+export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null } = {}) {
   const cfgFile = configPath(env);
   const hostOk = host => !!host && [`localhost:${port}`, `127.0.0.1:${port}`].includes(host);
 
@@ -84,6 +85,14 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
       // cheap and instant: lets the Mac app tell "the hub is running" from "some other server is on this port"
       if (url.pathname === '/api/ping' && req.method === 'GET') return json(res, 200, { app: 'jarvis-hub' });
       if (url.pathname === '/api/hub' && req.method === 'GET') return json(res, 200, await hub());
+
+      // What the Claude Code sessions on this computer are doing (names and numbers only, never message text).
+      if (url.pathname === '/api/claude' && req.method === 'GET') {
+        if (!usage) return json(res, 200, { available: false });
+        const [summary, quota] = await Promise.all([usage.summary(), readQuota(join(dirname(cfgFile), 'claude-status'), now())]);
+        const script = join(dirname(cfgFile), 'statusline.mjs');
+        return json(res, 200, { available: true, ...summary, quota, statusline: { command: `"${process.execPath}" "${script}"` } });
+      }
 
       if (url.pathname === '/api/memo' && req.method === 'POST') {
         if (req.headers['x-jarvis'] !== '1') return json(res, 403, { error: '허용되지 않은 요청입니다' });
@@ -154,7 +163,10 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     logFile: join(supportDir, 'board.log'),
     enabled: process.env.JARVIS_MANAGE_BOARD !== '0' && cfg.manageBoard !== false,
   });
-  const server = createServer(createApp({ port, boardHost }));
+  // The status line script (it tells the hub how much of the subscription limit is used) lives next to the settings, at a fixed path.
+  copyFile(join(HERE, 'statusline.mjs'), join(supportDir, 'statusline.mjs')).catch(async () => { await mkdir(supportDir, { recursive: true }); await copyFile(join(HERE, 'statusline.mjs'), join(supportDir, 'statusline.mjs')).catch(() => {}); });
+  const usage = new UsageIndex({ dir: claudeDir() });
+  const server = createServer(createApp({ port, boardHost, usage }));
   server.listen(port, '127.0.0.1', () => {
     console.log(`자비스 허브  →  http://localhost:${port}`);
     boardHost.start().then(st => console.log(`보드: ${st.mode} (${st.url})`)).catch(e => console.error('보드를 시작하지 못했습니다', e));

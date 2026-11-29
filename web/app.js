@@ -179,3 +179,54 @@ $('tab-home').addEventListener('click', () => show('home'));
 $('tab-board').addEventListener('click', () => { show('board'); refresh(); });
 $('to-board').addEventListener('click', () => { show('board'); refresh(); });
 if (location.hash === '#board') show('board');
+
+
+// ---- Claude Code on this Mac: which model, working or idle, tokens used, and (if switched on) how much of the limit is left ----
+const modelName = id => { const m = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(id ?? ''); return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : (id ?? '?'); };
+const kmb = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n));
+const ago = sec => (sec < 60 ? `${sec}초 전` : sec < 3600 ? `${Math.round(sec / 60)}분 전` : `${Math.round(sec / 3600)}시간 전`);
+const hhmm = ms => new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }).format(ms);
+const left = (ms, now) => { const m = Math.max(0, Math.round((ms - now) / 60000)); return m >= 60 * 24 ? `${Math.floor(m / 1440)}일 ${Math.floor((m % 1440) / 60)}시간 뒤` : m >= 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분 뒤` : `${m}분 뒤`; };
+const STATE_TEXT = { working: '작업 중', idle: '대기', stalled: '멈춘 듯' };
+
+function qrow(label, w, now) {
+  const row = el('div', 'qrow');
+  const bar = el('div', 'bar'); const fill = el('i', w.percent >= 80 ? 'hot' : ''); fill.style.width = `${w.percent}%`; bar.append(fill);
+  row.append(el('span', null, label), bar, el('span', null, `${Math.round(w.percent)}% 사용 · ${left(w.resetsAt, now)}(${hhmm(w.resetsAt)})`));
+  return row;
+}
+
+function renderClaude(d) {
+  const meta = $('claude-meta'), block = $('claude-block'), qbox = $('claude-quota'), list = $('claude-sessions'), tbl = $('claude-usage');
+  clear(qbox); clear(list);
+  if (!d.available) { meta.textContent = ''; list.append(el('li', 'empty', '이 앱에서는 Claude 기록을 읽지 않습니다')); tbl.hidden = true; return; }
+  meta.textContent = d.working ? `지금 작업 중 ${d.working}개` : '지금은 모두 대기 중';
+  block.hidden = !d.limit.blocked;
+  if (d.limit.blocked) block.textContent = `5시간 사용 한도에 걸려 있습니다. ${hhmm(d.limit.resetsAt)}에 풀립니다 (${left(d.limit.resetsAt, d.now)}).`;
+  if (d.quota) {
+    if (d.quota.fiveHour) qbox.append(qrow('5시간 한도', d.quota.fiveHour, d.now));
+    if (d.quota.sevenDay) qbox.append(qrow('주간 한도', d.quota.sevenDay, d.now));
+  }
+  if (!d.quota && !claudeHowShown) { $('claude-how').open = true; claudeHowShown = true; } // opened once, then left to the reader
+  $('claude-cmd').textContent = `"statusLine": { "type": "command", "command": ${JSON.stringify(d.statusline.command)} }`;
+  if (!d.sessions.length) list.append(el('li', 'empty', '최근 6시간 안에 움직인 Claude Code 세션이 없습니다'));
+  for (const s of d.sessions) {
+    const li = el('li');
+    li.append(el('span', `dot ${s.state}`), el('span', null, `${s.project} · ${STATE_TEXT[s.state] ?? s.state} · ${ago(s.ageSec)}`), el('span', 'chip model', modelName(s.model)));
+    list.append(li);
+  }
+  const body = tbl.querySelector('tbody'); clear(body);
+  const models = [...new Set([...d.windows.h5, ...d.windows.today, ...d.windows.d7].map(x => x.model))];
+  const cell = (rows, m) => { const x = rows.find(r => r.model === m); return x ? `${kmb(x.input + x.output)} (${x.messages}회)` : '—'; };
+  for (const m of models) { const tr = el('tr'); tr.append(el('td', null, modelName(m)), el('td', null, cell(d.windows.h5, m)), el('td', null, cell(d.windows.today, m)), el('td', null, cell(d.windows.d7, m))); body.append(tr); }
+  tbl.hidden = !models.length;
+}
+let claudeHowShown = false;
+let claudeBusy = false;
+async function refreshClaude() {
+  if (claudeBusy || document.hidden) return;
+  claudeBusy = true;
+  try { const r = await fetch('/api/claude', { cache: 'no-store', signal: timeout(30000) }); if (r.ok) renderClaude(await r.json()); } catch { /* the page keeps its last numbers */ } finally { claudeBusy = false; }
+}
+setInterval(refreshClaude, 10000);
+refreshClaude();

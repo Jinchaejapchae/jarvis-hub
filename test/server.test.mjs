@@ -12,7 +12,7 @@ const fakeFetch = async url => String(url).includes('localhost:5199')
   ? { ok: true, status: 200, json: async () => ({ marketOpen: true, results: [] }) }
   : { ok: true, status: 200, json: async () => chart };
 
-async function start(t, withVault = true, boardHost = null) {
+async function start(t, withVault = true, boardHost = null, usage = null) {
   resetMarketCache();
   const home = await mkdtemp(join(tmpdir(), 'jh-'));
   const vault = join(home, 'vault');
@@ -25,7 +25,7 @@ async function start(t, withVault = true, boardHost = null) {
   const server = createServer();
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
-  server.on('request', createApp({ port, fetchFn: fakeFetch, env, boardHost }));
+  server.on('request', createApp({ port, fetchFn: fakeFetch, env, boardHost, usage }));
   const call = (path, opts = {}) => fetch(`http://127.0.0.1:${port}${path}`, opts);
   t.after(() => { server.closeAllConnections(); server.close(); }); // runs even when an assertion fails
   return { call, port, vault, home };
@@ -171,4 +171,22 @@ test('the page has the board tab and a sandboxed frame for it', async t => {
   const html = await (await s.call('/')).text();
   assert.match(html, /id="tab-board"/);
   assert.match(html, /<iframe id="boardframe"[^>]*sandbox="[^"]*allow-scripts[^"]*"/);
+});
+
+test('/api/claude: unavailable without an index; with one it returns the summary, the limits and how to turn the limits on', async t => {
+  const plain = await start(t);
+  assert.deepEqual(await (await plain.call('/api/claude')).json(), { available: false });
+  const s = await start(t, true, null, { summary: async () => ({ now: 1, sessions: [{ project: 'p', model: 'claude-opus-5-5', state: 'working' }], working: 1, windows: { h5: [], today: [], d7: [] }, limit: { blocked: false } }) });
+  const d = await (await s.call('/api/claude')).json();
+  assert.equal(d.available, true);
+  assert.equal(d.working, 1);
+  assert.equal(d.quota, null, 'no status file yet');
+  assert.match(d.statusline.command, /statusline\.mjs"$/);
+});
+
+test('/api/claude refuses a foreign Host like every other route', async t => {
+  const s = await start(t, true, null, { summary: async () => ({}) });
+  const { request } = await import('node:http');
+  const code = await new Promise(res => request({ host: '127.0.0.1', port: s.port, path: '/api/claude', headers: { host: 'evil.example.com' } }, r => res(r.statusCode)).end());
+  assert.equal(code, 403);
 });
