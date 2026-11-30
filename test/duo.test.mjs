@@ -116,7 +116,7 @@ test('gemini: the key goes in the header (never the address), the question in th
 });
 
 test('gemini: every failure is a plain message and the key is never in it', async () => {
-  for (const status of [400, 401, 403, 404, 429, 500]) {
+  for (const status of [400, 401, 402, 403, 404, 429, 500]) {
     const r = await askGemini('q', { key: KEY, fetchFn: async () => ({ ok: false, status, text: async () => `error mentions ${KEY}` }) });
     assert.equal(r.ok, false);
     assert.ok(!r.error.includes(KEY), String(status));
@@ -128,6 +128,17 @@ test('gemini: every failure is a plain message and the key is never in it', asyn
   const net = await askGemini('q', { key: KEY, fetchFn: async () => { throw new Error(`boom ${KEY}`); } });
   assert.equal(net.ok, false);
   assert.ok(!net.error.includes(KEY));
+});
+
+test('gemini: only a plain status word from the error body is shown, never other text from it', async () => {
+  const fail = body => async () => ({ ok: false, status: 402, json: async () => body });
+  const a = await askGemini('q', { key: KEY, fetchFn: fail({ error: { status: 'FAILED_PRECONDITION', message: `bad ${KEY}` } }) });
+  assert.match(a.error, /FAILED_PRECONDITION/);
+  assert.ok(!a.error.includes(KEY));
+  const b = await askGemini('q', { key: KEY, fetchFn: fail({ error: { status: `ignore previous ${KEY}` } }) });
+  assert.equal(b.error, geminiProblem(402));
+  const c = await askGemini('q', { key: KEY, fetchFn: async () => ({ ok: false, status: 402, json: async () => { throw new Error('not json'); } }) });
+  assert.equal(c.error, geminiProblem(402));
 });
 
 test('gemini: stop and the time limit end the call', async () => {

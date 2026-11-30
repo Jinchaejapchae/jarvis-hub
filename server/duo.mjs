@@ -139,12 +139,14 @@ export async function askClaude(question, { bin, model = 'sonnet', env = process
 }
 
 /** What went wrong with a Gemini call, in words, without the key and without raw server text. */
-export function geminiProblem(status) {
+export function geminiProblem(status, apiStatus) {
+  const code = typeof apiStatus === 'string' && /^[A-Z_]{3,40}$/.test(apiStatus) ? ` · ${apiStatus}` : ''; // Google's own status word, e.g. RESOURCE_EXHAUSTED
+  if (status === 402) return `Gemini가 결제(또는 선결제 잔액)를 요구합니다${code}. AI Studio에서 이 키의 프로젝트가 무료 등급인지 확인하거나 다른 모델 이름을 써 보세요`;
   if (status === 400) return 'Gemini가 요청을 받아들이지 않았습니다 (모델 이름이나 키 설정을 확인하세요)';
   if (status === 401 || status === 403) return 'Gemini 키가 맞지 않거나 권한이 없습니다';
   if (status === 404) return 'Gemini 모델을 찾지 못했습니다 (설정의 모델 이름을 확인하세요)';
-  if (status === 429) return 'Gemini 무료 한도에 걸렸습니다. 잠시 뒤에 다시 하세요';
-  return `Gemini가 답하지 못했습니다 (HTTP ${status})`;
+  if (status === 429) return `Gemini 무료 한도에 걸렸습니다${code}. 잠시 뒤에 다시 하세요`;
+  return `Gemini가 답하지 못했습니다 (HTTP ${status}${code})`;
 }
 
 /** One question to Gemini. Resolves { ok, text } or { ok:false, error }. Never throws, never includes the key. */
@@ -159,7 +161,11 @@ export async function askGemini(question, { key, model = 'gemini-flash-latest', 
       body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_GEMINI }] }, contents: [{ role: 'user', parts: [{ text: question }] }], generationConfig: { maxOutputTokens: 2048 } }),
       signal: sig,
     });
-    if (!res.ok) return { ok: false, error: geminiProblem(res.status) };
+    if (!res.ok) {
+      let apiStatus;
+      try { apiStatus = (await res.json())?.error?.status; } catch { /* no body */ }
+      return { ok: false, error: geminiProblem(res.status, apiStatus) };
+    }
     const data = await res.json();
     const text = (data?.candidates?.[0]?.content?.parts ?? []).map(p => (typeof p?.text === 'string' ? p.text : '')).join('').trim();
     if (!text) return { ok: false, error: 'Gemini가 빈 답을 보냈습니다 (안전 필터에 걸렸을 수 있습니다)' };
