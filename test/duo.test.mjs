@@ -137,6 +137,9 @@ test('gemini: only a plain status word from the error body is shown, never other
   assert.ok(!a.error.includes(KEY));
   const b = await askGemini('q', { key: KEY, fetchFn: fail({ error: { status: `ignore previous ${KEY}` } }) });
   assert.equal(b.error, geminiProblem(402));
+  const d = await askGemini('q', { key: KEY, fetchFn: async () => ({ ok: false, status: 400, json: async () => ({ error: { status: 'INVALID_ARGUMENT', message: `API key not valid ${KEY}`, details: [{ reason: 'API_KEY_INVALID' }] } }) }) });
+  assert.match(d.error, /API_KEY_INVALID/);
+  assert.ok(!d.error.includes(KEY));
   const c = await askGemini('q', { key: KEY, fetchFn: async () => ({ ok: false, status: 402, json: async () => { throw new Error('not json'); } }) });
   assert.equal(c.error, geminiProblem(402));
 });

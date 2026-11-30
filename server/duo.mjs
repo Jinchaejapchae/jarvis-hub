@@ -142,10 +142,11 @@ export async function askClaude(question, { bin, model = 'sonnet', env = process
 export function geminiProblem(status, apiStatus) {
   const code = typeof apiStatus === 'string' && /^[A-Z_]{3,40}$/.test(apiStatus) ? ` · ${apiStatus}` : ''; // Google's own status word, e.g. RESOURCE_EXHAUSTED
   if (status === 402) return `Gemini가 결제(또는 선결제 잔액)를 요구합니다${code}. AI Studio에서 이 키의 프로젝트가 무료 등급인지 확인하거나 다른 모델 이름을 써 보세요`;
-  if (status === 400) return 'Gemini가 요청을 받아들이지 않았습니다 (모델 이름이나 키 설정을 확인하세요)';
+  if (status === 400) return `Gemini가 요청을 받아들이지 않았습니다${code} (모델 이름이나 키 설정을 확인하세요)`;
   if (status === 401 || status === 403) return 'Gemini 키가 맞지 않거나 권한이 없습니다';
   if (status === 404) return 'Gemini 모델을 찾지 못했습니다 (설정의 모델 이름을 확인하세요)';
   if (status === 429) return `Gemini 무료 한도에 걸렸습니다${code}. 잠시 뒤에 다시 하세요`;
+  if (status === 500 || status === 503 || status === 504) return `Gemini 쪽이 일시적으로 몰리거나 불안정합니다${code}. 잠시 뒤에 다시 하세요`;
   return `Gemini가 답하지 못했습니다 (HTTP ${status}${code})`;
 }
 
@@ -163,7 +164,11 @@ export async function askGemini(question, { key, model = 'gemini-flash-latest', 
     });
     if (!res.ok) {
       let apiStatus;
-      try { apiStatus = (await res.json())?.error?.status; } catch { /* no body */ }
+      try {
+        const err = (await res.json())?.error;
+        // Google's machine-readable reason (e.g. API_KEY_INVALID) says more than the bare status; only a plain upper-case word is ever shown
+        apiStatus = (Array.isArray(err?.details) ? err.details.map(d => d?.reason).find(r => typeof r === 'string' && /^[A-Z_]{3,40}$/.test(r)) : null) || err?.status;
+      } catch { /* no body */ }
       return { ok: false, error: geminiProblem(res.status, apiStatus) };
     }
     const data = await res.json();
