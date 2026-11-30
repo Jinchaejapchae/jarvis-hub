@@ -9,6 +9,7 @@ import { BoardHost, safeBoardUrl } from './boardhost.mjs';
 import { UsageIndex, claudeDir, readQuota } from './claude.mjs';
 import { supportDir } from './statusline.mjs';
 import { createDuo, fileUsage } from './duo.mjs';
+import { cleanStocks, createDart } from './dart.mjs';
 import { createMcp } from './mcp.mjs';
 import { marketSnapshot } from './market.mjs';
 import { appendMemo, findVault, gitState, isVault, nextSteps, recentDaily } from './vault.mjs';
@@ -62,7 +63,7 @@ const parseObject = text => {
 };
 
 /** Builds the request handler. `deps` lets tests replace the network and the clock. */
-export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null, duo = null } = {}) {
+export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null, duo = null, dart = null } = {}) {
   const cfgFile = configPath(env);
   // settings changes run one after the other: two at once would each read the old file and the second write would drop the first one's field
   let queue = Promise.resolve();
@@ -142,6 +143,14 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
         return json(res, 404, { error: '없는 주소입니다' });
       }
 
+      // 공시: recent DART filings of the stocks in config (read-only; the key stays in the Keychain, only 6-digit stock codes are stored)
+      if (url.pathname === '/api/dart' && req.method === 'GET') {
+        if (!dart) return json(res, 200, { available: false });
+        // a page on another site can fire a GET without an Origin header, but cannot add this one: it spends DART requests, so it needs it
+        if (req.headers['x-jarvis'] !== '1') return json(res, 403, { error: '허용되지 않은 요청입니다' });
+        return json(res, 200, { available: true, ...(await dart.disclosures()) });
+      }
+
       if (url.pathname === '/api/memo' && req.method === 'POST') {
         if (req.headers['x-jarvis'] !== '1' || !originOk(req.headers.origin)) return json(res, 403, { error: '허용되지 않은 요청입니다' });
         const cfg = await readConfig(cfgFile);
@@ -166,10 +175,12 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
             if (safeBoardUrl(body.boardUrl, port, null) === null) return { status: 400, error: '보드 주소는 http://localhost:포트 형식이어야 하고, 허브 자신의 포트일 수 없습니다' };
             cfg.boardUrl = body.boardUrl.trim();
           }
+          let watchKr;
+          if (Array.isArray(body.watchKr)) { watchKr = cleanStocks(body.watchKr); cfg.watchKr = watchKr; }
           await writeConfig(cfgFile, cfg);
-          return { status: 200 };
+          return { status: 200, watchKr };
         });
-        return result.error ? json(res, result.status, { error: result.error }) : json(res, 200, { ok: true });
+        return result.error ? json(res, result.status, { error: result.error }) : json(res, 200, { ok: true, ...(result.watchKr ? { watchKr: result.watchKr } : {}) });
       }
 
       if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: '지원하지 않는 요청입니다' });
@@ -220,7 +231,8 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
   }
   const usage = new UsageIndex({ dir: claudeDir() });
   const duo = createDuo({ usage: fileUsage(join(sup, 'duo-usage.json')), cap: cfg.duoDailyCap, claudeModel: cfg.duoClaudeModel || 'sonnet', geminiModel: cfg.duoGeminiModel || 'gemini-flash-latest' });
-  const server = createServer(createApp({ port, boardHost, usage, duo }));
+  const dart = createDart({ corpFile: join(sup, 'dart-corp.json'), stocks: async () => (await readConfig(cfgFile)).watchKr });
+  const server = createServer(createApp({ port, boardHost, usage, duo, dart }));
   server.listen(port, '127.0.0.1', () => {
     console.log(`자비스 허브  →  http://localhost:${port}`);
     boardHost.start().then(st => console.log(`보드: ${st.mode} (${st.url})`)).catch(e => console.error('보드를 시작하지 못했습니다', e));

@@ -91,27 +91,72 @@ test('a line cut in the middle is completed by the next read, not lost or parsed
 test('UsageIndex reads only what was appended, and starts over when a file is replaced', async () => {
   const files = new Map([['/p/a.jsonl', lines(asst(NOW - 10 * 60_000, 'claude-opus-5-5'))]]);
   const reads = [];
+  let clock = NOW; // each question comes 3 s after the last, so none is answered from the previous scan
   const idx = new UsageIndex({
-    dir: '/x', now: () => NOW,
+    dir: '/x', now: () => clock,
     list: async () => [...files].map(([path, text]) => ({ path, size: Buffer.byteLength(text), project: 'p', sessionId: 'a' })),
     readSlice: async (path, from, to) => { reads.push([from, to]); return Buffer.from(files.get(path)).subarray(from, to).toString('utf8'); },
   });
   let s = await idx.summary();
+  clock += 3000;
   assert.equal(s.windows.d7[0].messages, 1);
   await idx.summary();
+  clock += 3000;
   assert.equal(reads.length, 1, 'nothing new: no read');
   const before = files.get('/p/a.jsonl');
   files.set('/p/a.jsonl', before + lines(asst(NOW - 60_000, 'claude-opus-5-5')));
   s = await idx.summary();
+  clock += 3000;
   assert.equal(s.windows.d7[0].messages, 2);
   assert.equal(reads[1][0], Buffer.byteLength(before), 'only the new bytes');
   files.set('/p/a.jsonl', lines(asst(NOW - 60_000, 'claude-sonnet-5-5')));
   s = await idx.summary();
+  clock += 3000;
   assert.deepEqual(s.windows.d7.map(x => x.model), ['claude-sonnet-5-5'], 'replaced file: old numbers dropped');
   files.delete('/p/a.jsonl');
   assert.equal((await idx.summary()).sessions.length, 0, 'a deleted transcript disappears');
 });
 
+
+test('UsageIndex: a scan that finished 2 s ago is reused, a later one is not; callers at the same moment share one scan', async () => {
+  let clock = NOW, lists = 0;
+  const idx = new UsageIndex({ dir: '/x', now: () => clock, list: async () => { lists++; await new Promise(r => setTimeout(r, 5)); return []; }, readSlice: async () => '' });
+  await Promise.all([idx.summary(), idx.summary(), idx.summary()]);
+  assert.equal(lists, 1, 'three at once: one scan');
+  clock += 1500; await idx.summary();
+  assert.equal(lists, 1, 'under two seconds: reused');
+  clock += 1000; await idx.summary();
+  assert.equal(lists, 2, 'after two seconds: scanned again');
+  clock -= 10 * 60_000; await idx.summary();
+  assert.equal(lists, 3, 'a clock that went back does not freeze the page');
+});
+
+test('the real transcript listing checks files in parallel and still returns the same set, skipping old and non-transcript files', async () => {
+  const { mkdtemp, mkdir, writeFile, utimes, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'usage-'));
+  try {
+    const old = new Date(Date.now() - 30 * 86400_000);
+    let expected = 0;
+    for (let p = 0; p < 4; p++) {
+      const d = join(dir, 'projects', `-Users-x-Projects-p${p}`);
+      await mkdir(d, { recursive: true });
+      for (let f = 0; f < 40; f++) {
+        const path = join(d, `s${f}.jsonl`);
+        await writeFile(path, '{}\n');
+        if (f % 5 === 0) await utimes(path, old, old); else expected++;
+      }
+      await writeFile(join(d, 'notes.txt'), 'x');
+    }
+    await mkdir(join(dir, 'projects', 'empty'), { recursive: true });
+    const idx = new UsageIndex({ dir });
+    const found = await idx.list(dir, Date.now() - 8 * 86400_000);
+    assert.equal(found.length, expected);
+    assert.ok(found.every(f => f.path.endsWith('.jsonl') && f.size === 3));
+    assert.ok(found.every(Boolean));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 test('projectName never returns more than the last two parts of the folder name', () => {
   assert.equal(projectName('-Users-me-Projects-jarvis-hub'), 'jarvis-hub');
   assert.equal(projectName(''), '~');

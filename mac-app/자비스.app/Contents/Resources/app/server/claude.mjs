@@ -17,6 +17,8 @@ const KEEP_DAYS = 8; // older transcripts are not read
 const WORKING_MAX_AGE = 15 * 60_000; // a turn with no activity for longer than this is "stalled", not "working"
 const isSynthetic = m => typeof m !== 'string' || !m || m.startsWith('<');
 const count = v => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0); // a transcript is outside input: only real numbers are added
+const MIN_SCAN_GAP_MS = 2000;
+const STAT_PARALLEL = 24; // transcript files are checked a few dozen at a time, not one after another
 const CHUNK = 8 * 1024 * 1024; // a transcript is read in pieces of this size
 const MAX_PARTIAL = 4 * 1024 * 1024; // a single "line" longer than this is not a transcript line; it is dropped
 
@@ -202,10 +204,16 @@ export class UsageIndex {
     for (const p of [...this.files.keys()]) if (!keep.has(p)) this.files.delete(p);
   }
 
-  /** One scan at a time: a second caller waits for the one in progress instead of reading the same files again. */
+  /**
+   * One scan at a time: a second caller waits for the one in progress instead of reading the same files again.
+   * A scan that finished less than two seconds ago is reused (the page, the status line and the MCP tool all ask, often together).
+   */
   async summary() {
-    if (!this.inflight) this.inflight = this.refresh().finally(() => { this.inflight = null; });
-    await this.inflight;
+    const t = this.now();
+    if (!this.inflight && !(this.scannedAt != null && t - this.scannedAt >= 0 && t - this.scannedAt < MIN_SCAN_GAP_MS)) {
+      this.inflight = this.refresh().then(() => { this.scannedAt = this.now(); }).finally(() => { this.inflight = null; });
+    }
+    if (this.inflight) await this.inflight;
     return summarize([...this.files.values()], this.now());
   }
 }
@@ -226,20 +234,25 @@ async function defaultList(dir, sinceMs) {
   const root = join(dir, 'projects');
   let projects;
   try { projects = await readdir(root); } catch { return []; }
-  const out = [];
+  const todo = [];
   for (const p of projects) {
     let names;
     try { names = await readdir(join(root, p)); } catch { continue; }
-    for (const n of names) {
-      if (!n.endsWith('.jsonl')) continue;
-      const path = join(root, p, n);
+    for (const n of names) if (n.endsWith('.jsonl')) todo.push({ p, n, path: join(root, p, n) });
+  }
+  const out = new Array(todo.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(STAT_PARALLEL, todo.length) }, async () => {
+    while (next < todo.length) {
+      const i = next++;
+      const { p, n, path } = todo[i];
       try {
         const s = await stat(path);
-        if (s.isFile() && s.mtimeMs >= sinceMs) out.push({ path, size: s.size, project: projectName(p), sessionId: basename(n, '.jsonl') });
+        if (s.isFile() && s.mtimeMs >= sinceMs) out[i] = { path, size: s.size, project: projectName(p), sessionId: basename(n, '.jsonl') };
       } catch { /* vanished */ }
     }
-  }
-  return out;
+  }));
+  return out.filter(Boolean); // the same order as before
 }
 
 /** "-Users-me-Projects-jarvis-hub" -> "jarvis-hub" (only the last part, never the whole path). */

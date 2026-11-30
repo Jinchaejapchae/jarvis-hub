@@ -12,7 +12,7 @@ const pick = r => ({
 });
 
 const get = async (base, path, fetchFn) => {
-  const r = await fetchFn(`${base}${path}`, { signal: AbortSignal.timeout(4000) });
+  const r = await fetchFn(`${base}${path}`, { signal: AbortSignal.timeout(2500) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 };

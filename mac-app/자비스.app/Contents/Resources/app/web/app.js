@@ -201,8 +201,8 @@ $('uz-in').addEventListener('click', () => nudgeUi(1)); $('uz-out').addEventList
 applyUi();
 $('tab-home').addEventListener('click', () => show('home'));
 $('tab-duo').addEventListener('click', () => show('duo'));
-$('tab-board').addEventListener('click', () => { show('board'); refresh(); });
-$('to-board').addEventListener('click', () => { show('board'); refresh(); });
+$('tab-board').addEventListener('click', () => { show('board'); if (Date.now() - lastOk > 15000 || !boardInfo.running) refresh(); });
+$('to-board').addEventListener('click', () => { show('board'); if (Date.now() - lastOk > 15000 || !boardInfo.running) refresh(); });
 if (location.hash === '#board') show('board');
 if (location.hash === '#duo') show('duo');
 
@@ -266,7 +266,7 @@ async function refreshClaude() {
   claudeBusy = true;
   try { const r = await fetch('/api/claude', { cache: 'no-store', signal: timeout(30000) }); if (r.ok) renderClaude(await r.json()); } catch { /* the page keeps its last numbers */ } finally { claudeBusy = false; }
 }
-setInterval(refreshClaude, 10000);
+setInterval(() => { if (!document.hidden) refreshClaude(); }, 10000);
 refreshClaude();
 
 
@@ -327,3 +327,48 @@ $('duo-keycmd-copy').addEventListener('click', async () => {
   catch { const rg = document.createRange(); rg.selectNodeContents($('duo-keycmd')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(rg); b.textContent = '선택했습니다. Cmd+C를 누르세요'; }
   setTimeout(() => { b.textContent = '명령 복사'; }, 2500);
 });
+
+
+// ---- 공시 (DART): recent filings of the stocks in config ----
+let dartBusy = false;
+function renderDart(d) {
+  const off = $('dart-off'), ul = $('dart-rows'); clear(ul);
+  if (!d || d.available === false) { off.hidden = false; off.textContent = '이 서버에서는 공시를 쓸 수 없습니다'; $('dart-meta').textContent = ''; return; }
+  if (document.activeElement !== $('dart-stocks')) $('dart-stocks').value = (Array.isArray(d.stocks) ? d.stocks : []).join(', ');
+  if (d.ok === false) { off.hidden = false; off.textContent = typeof d.error === 'string' ? d.error : '공시를 받지 못했습니다'; $('dart-meta').textContent = ''; if (d.hasKey === false || !(d.stocks || []).length) $('dart-help').open = true; return; }
+  off.hidden = true;
+  $('dart-meta').textContent = `최근 ${fin(d.days) ? d.days : 14}일`;
+  for (const r of Array.isArray(d.rows) ? d.rows : []) {
+    const li = el('li');
+    li.append(el('b', '', `${typeof r.name === 'string' && r.name ? r.name : ''} ${typeof r.code === 'string' ? r.code : ''}`.trim()));
+    if (r.error) { li.append(el('span', 'flat', ` ${typeof r.error === 'string' ? r.error : '받지 못함'}`)); ul.append(li); continue; }
+    const items = Array.isArray(r.items) ? r.items : [];
+    if (!items.length) { li.append(el('span', 'flat', ' 최근 공시가 없습니다')); ul.append(li); continue; }
+    const sub = el('ul', 'rows');
+    for (const it of items) {
+      const row = el('li');
+      row.append(el('span', 'hint', `${typeof it.date === 'string' ? it.date : ''} `));
+      const url = typeof it.url === 'string' && /^https:\/\/dart\.fss\.or\.kr\//.test(it.url) ? it.url : null; // only DART's own viewer is ever linked
+      if (url) { const a = el('a', '', typeof it.title === 'string' ? it.title : ''); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; row.append(a); }
+      else row.append(document.createTextNode(typeof it.title === 'string' ? it.title : ''));
+      sub.append(row);
+    }
+    li.append(sub);
+    ul.append(li);
+  }
+}
+async function refreshDart() {
+  if (dartBusy) return;
+  dartBusy = true;
+  try { const r = await fetch('/api/dart', { cache: 'no-store', headers: { 'x-jarvis': '1' }, signal: timeout(40000) }); if (r.ok) renderDart(await r.json()); } catch { /* keeps the last list */ } finally { dartBusy = false; }
+}
+$('dart-save').addEventListener('click', async () => {
+  const codes = $('dart-stocks').value.split(/[,\s]+/).filter(Boolean);
+  const r = await fetch('/api/config', { method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis': '1' }, body: JSON.stringify({ watchKr: codes }) }).catch(() => null);
+  const j = r && r.ok ? await r.json().catch(() => null) : null;
+  const kept = Array.isArray(j?.watchKr) ? j.watchKr.length : null;
+  $('dart-saved').textContent = !r || !r.ok ? '저장하지 못했습니다' : kept != null && kept < new Set(codes.map(c => c.toUpperCase())).size ? `${kept}개를 저장했습니다. 형식(영문 대문자·숫자 6자리)이 맞지 않은 코드는 뺐습니다` : '저장했습니다';
+  if (r && r.ok) refreshDart();
+});
+setInterval(() => { if (!document.hidden) refreshDart(); }, 10 * 60_000);
+refreshDart();

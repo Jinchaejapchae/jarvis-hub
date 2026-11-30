@@ -105,6 +105,20 @@
       </div>
     </section>
 
+    <section class="card wide" aria-labelledby="t-dart">
+      <h2 id="t-dart">공시 <span id="dart-meta" class="hint"></span></h2>
+      <div id="dart-off" class="empty" hidden></div>
+      <ul id="dart-rows" class="rows"></ul>
+      <details class="how" id="dart-help">
+        <summary>종목과 DART 키 설정</summary>
+        <p><label for="dart-stocks">볼 종목코드(6자리, 쉼표로 구분, 최대 20개)</label><br>
+          <input id="dart-stocks" type="text" inputmode="numeric" autocomplete="off" placeholder="005930, 000660">
+          <button type="button" id="dart-save">저장</button> <span id="dart-saved" class="hint" role="status"></span></p>
+        <p>DART 키는 <a href="https://opendart.fss.or.kr" target="_blank" rel="noopener noreferrer">opendart.fss.or.kr</a>에서 무료로 신청합니다. 받으면 채팅이나 파일에 적지 말고, 맥 터미널에서 이 명령으로 키체인에만 넣습니다. 입력 칸에 붙여넣고 엔터를 누르세요.</p>
+        <pre>security add-generic-password -U -a "$USER" -s jarvis-dart -w</pre>
+      </details>
+    </section>
+
     <section class="card" aria-labelledby="t-next">
       <h2 id="t-next">내일 이어서 <span id="next-date" class="hint"></span></h2>
       <ul id="next" class="todo"></ul>

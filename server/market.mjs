@@ -39,11 +39,18 @@ export async function fetchQuote(def, fetchFn = fetch) {
 }
 
 let cache = { at: 0, data: null };
-/** All quotes, cached for a minute so the page can refresh often without hammering Yahoo. */
-export async function marketSnapshot(fetchFn = fetch, now = Date.now(), ttl = 60_000) {
+let flight = null;
+/**
+ * All quotes. Fresh for a minute; after that the last good answer is still returned at once (for up to a quarter of an hour)
+ * while one refresh runs in the background, so the page never waits for Yahoo just because a minute went by.
+ * Callers that arrive while a refresh is running share it instead of starting their own six requests.
+ */
+export async function marketSnapshot(fetchFn = fetch, now = Date.now(), ttl = 60_000, stale = 15 * 60_000) {
   if (cache.data && now - cache.at < ttl) return cache.data;
-  const data = await Promise.all(SYMBOLS.map(s => fetchQuote(s, fetchFn)));
-  if (data.some(d => !d.error)) cache = { at: now, data };
-  return data;
+  const load = () => (flight ??= Promise.all(SYMBOLS.map(s => fetchQuote(s, fetchFn)))
+    .then(data => { if (data.some(d => !d.error)) cache = { at: now, data }; return data; })
+    .finally(() => { flight = null; }));
+  if (cache.data && now - cache.at < stale) { load().catch(() => {}); return cache.data; }
+  return load();
 }
-export const resetMarketCache = () => { cache = { at: 0, data: null }; };
+export const resetMarketCache = () => { cache = { at: 0, data: null }; flight = null; };

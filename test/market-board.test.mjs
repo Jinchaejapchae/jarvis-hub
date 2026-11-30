@@ -38,7 +38,34 @@ test('marketSnapshot caches for a minute and one failing symbol does not hide th
   await marketSnapshot(f, 1_030_000);
   assert.equal(calls, n, 'served from cache');
   await marketSnapshot(f, 1_070_000);
+  await new Promise(r => setTimeout(r, 20)); // the refresh after expiry runs in the background
   assert.ok(calls > n, 'refetched after the cache expired');
+});
+
+test('after a minute the last answer is returned at once while one refresh runs; callers share it; it expires after 15 minutes', async () => {
+  let calls = 0, release;
+  const gate = new Promise(r => { release = r; });
+  const slow = async () => { calls++; await gate; return ok(chart(100, 99)); };
+  const first = marketSnapshot(slow, 1_000_000);
+  const second = marketSnapshot(slow, 1_000_100); // arrives while the first is still loading: shares it
+  release();
+  await Promise.all([first, second]);
+  assert.equal(calls, SYMBOLS.length, 'six requests, not twelve');
+  // a minute later: the old answer comes back immediately, even though Yahoo is now slow
+  let release2; const gate2 = new Promise(r => { release2 = r; });
+  const slow2 = async () => { calls++; await gate2; return ok(chart(101, 99)); };
+  const t0 = Date.now();
+  const stale = await marketSnapshot(slow2, 1_070_000);
+  assert.ok(Date.now() - t0 < 100, 'did not wait for Yahoo');
+  assert.equal(stale[0].price, 100, 'the previous value');
+  await marketSnapshot(slow2, 1_071_000); // still refreshing: no second batch
+  release2();
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(calls, SYMBOLS.length * 2, 'exactly one background refresh');
+  assert.equal((await marketSnapshot(slow2, 1_072_000))[0].price, 101, 'the next call sees the refreshed value');
+  // older than 15 minutes: no stale answer, it waits for fresh data
+  const fresh = await marketSnapshot(async () => ok(chart(150, 99)), 1_072_000 + 16 * 60_000);
+  assert.equal(fresh[0].price, 150);
 });
 
 test('boardHighlights summarises the board, and says so when it is off', async () => {
