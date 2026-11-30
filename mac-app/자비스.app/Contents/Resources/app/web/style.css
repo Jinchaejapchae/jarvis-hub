@@ -77,6 +77,16 @@ summary { cursor: pointer; font-weight: 600; }
 .tab.on { background: var(--accent); color: var(--card); }
 @media (prefers-color-scheme: dark) { .tab.on { color: #10142a; } }
 .linkbtn { background: none; color: var(--down); padding: 0 0 0 8px; font-size: 12px; font-weight: 400; text-decoration: underline; }
+/* 둘이 같이 */
+.duoview { max-width: 1100px; margin: 0 auto; padding: 12px 20px 20px; zoom: var(--ui); }
+#duo-q { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; resize: vertical; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.duo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+.duo-actions .ghost { background: var(--chip); color: var(--ink); }
+.duo-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; }
+.duo-ans { margin: 0; min-height: 140px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.6; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.duo-ans.err { color: var(--warn); }
+.duo-ans.wait { color: var(--muted); }
 /* the board tab is for the board: the title and footer go away, the tab row is the only bar, the board gets the rest of the window */
 :root { --ui: 1.15; --bar: 62px; }
 .top, #view-home, .foot { zoom: var(--ui); }

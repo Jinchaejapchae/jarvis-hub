@@ -81,3 +81,17 @@ node scripts/make-icon.mjs   # 아이콘 다시 그리기 (Playwright 필요)
 ```
 
 자비스가 켜져 있을 때만 연결됩니다. 위 경로와 키 이름은 Antigravity 문서를 요약해 확인한 것이라, 안 되면 Antigravity의 최신 문서를 보세요.
+
+## 둘이 같이 (Claude와 Gemini에게 같은 질문)
+
+홈 위쪽 "둘이 같이" 탭. 질문 하나를 Claude와 Gemini에게 동시에 묻고 답을 나란히 봅니다. 쓴 글만 밖으로 나가며, 볼트·파일·Claude 작업 기록은 보내지 않습니다.
+
+- **Claude**: 이 Mac의 Claude Code(`claude -p`, Pro 로그인)로 묻습니다. 도구는 모두 끄고(`--tools ""`) 한 번만 답하게(`--max-turns 1`) 하며, 빈 임시 폴더에서 실행합니다. `ANTHROPIC_API_KEY` 같은 요금이 나가는 환경 변수는 빼고 실행하므로 구독만 씁니다(추가 요금 없음, Pro 사용량은 조금 씁니다).
+- **Gemini**: Google AI Studio API 키로 호출합니다. 키는 구독(Google AI Pro 등)과 별개로 **aistudio.google.com**에서 새로 만들고, 결제 계정을 연결하지 않은 무료 키를 쓰세요. 무료 키는 보낸 글이 Google의 서비스 개선에 쓰일 수 있습니다. 키는 채팅이나 화면에 붙이지 말고 터미널에서 한 번만 키체인에 넣습니다(입력은 화면에 안 보임):
+
+  ```bash
+  security add-generic-password -a "$USER" -s jarvis-gemini -w
+  ```
+- **안전장치**: 비밀번호·키·계좌·보유 수량처럼 보이는 글은 보내지 않습니다. 한 번에 하나만 실행하고, 하루 10번(설정 `duoDailyCap`, 1~50), 질문은 4000자까지, 중지 버튼이 있습니다. 답은 글자로만 표시하고 아무것도 실행하지 않습니다. 모델이 도구를 쓸 수 없으니 글로만 주고받습니다.
+- **설정 파일**(`config.json`): `duoGeminiModel`(기본 `gemini-flash-latest`, 404가 나면 AI Studio에 나온 이름으로), `duoClaudeModel`(기본 `sonnet`), `duoDailyCap`.
+- "연결 점검"은 두 쪽에 아주 짧은 질문을 한 번씩 보내 무엇이 되는지 알려 줍니다(한도에는 안 세고, 30초에 한 번).

@@ -161,11 +161,13 @@ let view = 'home';
 function show(v) {
   view = v;
   const board = v === 'board';
-  $('view-home').hidden = board; $('view-board').hidden = !board;
-  for (const [id, on] of [['tab-home', !board], ['tab-board', board]]) { $(id).classList.toggle('on', on); $(id).setAttribute('aria-selected', String(on)); }
+  $('view-home').hidden = v !== 'home'; $('view-board').hidden = !board;
+  $('view-duo').hidden = v !== 'duo';
+  if (v === 'duo') duoRefresh();
+  for (const [id, on] of [['tab-home', v === 'home'], ['tab-board', board], ['tab-duo', v === 'duo']]) { $(id).classList.toggle('on', on); $(id).setAttribute('aria-selected', String(on)); }
   document.body.classList.toggle('on-board', board);
   $('zoom-ui').hidden = board; $('boardview-open').hidden = !board;
-  history.replaceState(null, '', board ? '#board' : location.pathname);
+  history.replaceState(null, '', board ? '#board' : v === 'duo' ? '#duo' : location.pathname);
   syncBoardView();
 }
 const LOCAL_BOARD = /^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}\/?$/; // the board address goes into an iframe and a link: nothing else (javascript:, other sites) is ever used
@@ -198,9 +200,11 @@ function nudgeUi(dir) {
 $('uz-in').addEventListener('click', () => nudgeUi(1)); $('uz-out').addEventListener('click', () => nudgeUi(-1));
 applyUi();
 $('tab-home').addEventListener('click', () => show('home'));
+$('tab-duo').addEventListener('click', () => show('duo'));
 $('tab-board').addEventListener('click', () => { show('board'); refresh(); });
 $('to-board').addEventListener('click', () => { show('board'); refresh(); });
 if (location.hash === '#board') show('board');
+if (location.hash === '#duo') show('duo');
 
 
 // ---- Claude Code on this Mac: which model, working or idle, tokens used, and (if switched on) how much of the limit is left ----
@@ -264,3 +268,62 @@ async function refreshClaude() {
 }
 setInterval(refreshClaude, 10000);
 refreshClaude();
+
+
+// ---- 둘이 같이: one question to Claude (this Mac's Claude Code) and Gemini; the answers are shown as plain text ----
+const duoPost = async (path, body, ms) => {
+  try {
+    const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis': '1' }, body: JSON.stringify(body ?? {}), signal: timeout(ms) });
+    return { ok: r.ok, body: await r.json().catch(() => ({})) };
+  } catch {
+    return { ok: false, body: { error: '서버에 연결하지 못했습니다. 허브가 켜져 있는지 확인하세요' } };
+  }
+};
+const duoSide = (pre, msEl, side) => {
+  pre.textContent = side?.ok ? side.text : (side?.error ?? '응답이 없습니다');
+  pre.className = `duo-ans${side?.ok ? '' : ' err'}`;
+  msEl.textContent = fin(side?.ms) ? `${(side.ms / 1000).toFixed(1)}초` : '';
+};
+async function duoRefresh() {
+  try {
+    const r = await fetch('/api/duo', { cache: 'no-store', signal: timeout(8000) });
+    const d = await r.json();
+    if (!d.available) { $('duo-status').textContent = '이 앱에서는 사용할 수 없습니다'; return; }
+    $('duo-status').textContent = `Claude Code ${d.claude?.found ? '찾음' : '못 찾음'} · Gemini 키 ${d.gemini?.keyStored ? '있음' : '없음 (아래 안내 참고)'} · 오늘 ${d.usage?.used ?? '?'}/${d.usage?.cap ?? '?'}회 사용`;
+    if (!d.gemini?.keyStored) $('duo-help').open = true;
+  } catch { $('duo-status').textContent = '상태를 확인하지 못했습니다'; }
+}
+function duoBusy(on) {
+  const hadFocus = document.activeElement === $('duo-go') || document.activeElement === $('duo-check');
+  $('duo-go').disabled = on; $('duo-check').disabled = on; $('duo-stop').hidden = !on;
+  if (on && hadFocus) $('duo-stop').focus(); // the focused button just went away: keep the keyboard on the page
+  if (!on && document.activeElement === document.body) $('duo-go').focus();
+}
+$('duo-go').addEventListener('click', async () => {
+  const q = $('duo-q').value;
+  if (!q.trim()) { $('duo-msg').textContent = '질문을 먼저 쓰세요'; return; }
+  duoBusy(true); $('duo-msg').textContent = '두 쪽에 묻는 중입니다 (최대 2분)…';
+  for (const id of ['duo-c', 'duo-g']) { $(id).textContent = '기다리는 중…'; $(id).className = 'duo-ans wait'; }
+  $('duo-c-ms').textContent = ''; $('duo-g-ms').textContent = '';
+  const r = await duoPost('/api/duo', { question: q }, 130000);
+  duoBusy(false);
+  if (!r.ok) { for (const id of ['duo-c', 'duo-g']) { $(id).textContent = ''; $(id).className = 'duo-ans'; } $('duo-msg').textContent = r.body.error ?? '실패했습니다'; duoRefresh(); return; }
+  duoSide($('duo-c'), $('duo-c-ms'), r.body.claude); duoSide($('duo-g'), $('duo-g-ms'), r.body.gemini);
+  $('duo-msg').textContent = '';
+  duoRefresh();
+});
+$('duo-stop').addEventListener('click', async () => { $('duo-msg').textContent = '중지하는 중…'; await duoPost('/api/duo/cancel', {}, 8000); });
+$('duo-check').addEventListener('click', async () => {
+  duoBusy(true); $('duo-msg').textContent = '점검하는 중…';
+  const r = await duoPost('/api/duo/check', {}, 130000);
+  duoBusy(false);
+  if (!r.ok) { $('duo-msg').textContent = r.body.error ?? '점검하지 못했습니다'; return; }
+  const part = (name, s) => `${name}: ${s?.ok ? '정상' : (s?.error ?? '실패')}`;
+  $('duo-msg').textContent = `${part('Claude', r.body.claude)}  ·  ${part('Gemini', r.body.gemini)}`;
+});
+$('duo-keycmd-copy').addEventListener('click', async () => {
+  const b = $('duo-keycmd-copy');
+  try { await navigator.clipboard.writeText($('duo-keycmd').textContent); b.textContent = '복사했습니다'; }
+  catch { const rg = document.createRange(); rg.selectNodeContents($('duo-keycmd')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(rg); b.textContent = '선택했습니다. Cmd+C를 누르세요'; }
+  setTimeout(() => { b.textContent = '명령 복사'; }, 2500);
+});

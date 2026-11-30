@@ -8,6 +8,7 @@ import { boardHighlights } from './board.mjs';
 import { BoardHost, safeBoardUrl } from './boardhost.mjs';
 import { UsageIndex, claudeDir, readQuota } from './claude.mjs';
 import { supportDir } from './statusline.mjs';
+import { createDuo, fileUsage } from './duo.mjs';
 import { createMcp } from './mcp.mjs';
 import { marketSnapshot } from './market.mjs';
 import { appendMemo, findVault, gitState, isVault, nextSteps, recentDaily } from './vault.mjs';
@@ -61,11 +62,13 @@ const parseObject = text => {
 };
 
 /** Builds the request handler. `deps` lets tests replace the network and the clock. */
-export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null } = {}) {
+export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null, duo = null } = {}) {
   const cfgFile = configPath(env);
   // settings changes run one after the other: two at once would each read the old file and the second write would drop the first one's field
   let queue = Promise.resolve();
   const serial = fn => { const run = queue.then(fn, fn); queue = run.catch(() => {}); return run; };
+  // a page of another site always sends its own Origin; a command line tool sends none
+  const originOk = origin => origin === undefined || [`http://localhost:${port}`, `http://127.0.0.1:${port}`].includes(origin);
   const hostOk = host => !!host && [`localhost:${port}`, `127.0.0.1:${port}`].includes(host);
 
   const mcp = createMcp({
@@ -115,8 +118,7 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
       // the Host check above stops DNS rebinding, and any Origin that is not this computer's own page is refused here.
       if (url.pathname === '/mcp') {
         if (req.method !== 'POST') return json(res, 405, { error: 'POST만 받습니다' }, { allow: 'POST' });
-        const origin = req.headers.origin;
-        if (origin !== undefined && ![`http://localhost:${port}`, `http://127.0.0.1:${port}`].includes(origin)) return json(res, 403, { error: '허용되지 않은 출처입니다' });
+        if (!originOk(req.headers.origin)) return json(res, 403, { error: '허용되지 않은 출처입니다' });
         let body;
         try { body = JSON.parse((await readBody(req, 100_000)) || 'null'); } catch (e) { if (e.status === 413) throw e; return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }
         const reply = await mcp(body);
@@ -124,8 +126,24 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
         return json(res, 200, reply);
       }
 
-      if (url.pathname === '/api/memo' && req.method === 'POST') {
+      // 둘이 같이: one question to Claude (the local Claude Code) and to Gemini. Starting anything needs the x-jarvis header, like the memo.
+      if (url.pathname === '/api/duo' || url.pathname.startsWith('/api/duo/')) {
+        if (!duo) return json(res, 200, { available: false });
+        if (req.method === 'POST' && !originOk(req.headers.origin)) return json(res, 403, { error: '허용되지 않은 출처입니다' });
+        if (url.pathname === '/api/duo' && req.method === 'GET') return json(res, 200, await duo.status());
+        if (req.method !== 'POST') return json(res, 405, { error: '지원하지 않는 요청입니다' }, { allow: 'GET, POST' });
         if (req.headers['x-jarvis'] !== '1') return json(res, 403, { error: '허용되지 않은 요청입니다' });
+        if (url.pathname === '/api/duo/cancel') return json(res, 200, { ok: true, cancelled: duo.cancel() });
+        if (url.pathname === '/api/duo/check') return json(res, 200, await duo.check());
+        if (url.pathname === '/api/duo') {
+          const body = parseObject(await readBody(req, 40_000)); // 4000 characters can be 24 KB once every one is escaped (\u0001)
+          return json(res, 200, await duo.run(body.question));
+        }
+        return json(res, 404, { error: '없는 주소입니다' });
+      }
+
+      if (url.pathname === '/api/memo' && req.method === 'POST') {
+        if (req.headers['x-jarvis'] !== '1' || !originOk(req.headers.origin)) return json(res, 403, { error: '허용되지 않은 요청입니다' });
         const cfg = await readConfig(cfgFile);
         const vault = await findVault(cfg.vaultDir, env);
         if (!vault) return json(res, 409, { error: '볼트를 찾지 못했습니다. 설정에서 경로를 알려 주세요' });
@@ -135,7 +153,7 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
       }
 
       if (url.pathname === '/api/config' && req.method === 'POST') {
-        if (req.headers['x-jarvis'] !== '1') return json(res, 403, { error: '허용되지 않은 요청입니다' });
+        if (req.headers['x-jarvis'] !== '1' || !originOk(req.headers.origin)) return json(res, 403, { error: '허용되지 않은 요청입니다' });
         const body = parseObject(await readBody(req));
         const result = await serial(async () => {
           const cfg = await readConfig(cfgFile);
@@ -201,7 +219,8 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     copyFile(join(HERE, f), join(sup, f)).catch(async () => { await mkdir(sup, { recursive: true }); await copyFile(join(HERE, f), join(sup, f)).catch(() => {}); });
   }
   const usage = new UsageIndex({ dir: claudeDir() });
-  const server = createServer(createApp({ port, boardHost, usage }));
+  const duo = createDuo({ usage: fileUsage(join(sup, 'duo-usage.json')), cap: cfg.duoDailyCap, claudeModel: cfg.duoClaudeModel || 'sonnet', geminiModel: cfg.duoGeminiModel || 'gemini-flash-latest' });
+  const server = createServer(createApp({ port, boardHost, usage, duo }));
   server.listen(port, '127.0.0.1', () => {
     console.log(`자비스 허브  →  http://localhost:${port}`);
     boardHost.start().then(st => console.log(`보드: ${st.mode} (${st.url})`)).catch(e => console.error('보드를 시작하지 못했습니다', e));
@@ -215,6 +234,8 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     if (closing) return;
     closing = true;
     setTimeout(() => process.exit(0), 6000).unref(); // never hang on the way out
+    duo.cancel(); // a run in progress is stopped (its Claude process group is killed) before the hub goes
+    await new Promise(r => setTimeout(r, 100));
     await boardHost.stop();
     server.close(() => process.exit(0));
     server.closeAllConnections?.();
