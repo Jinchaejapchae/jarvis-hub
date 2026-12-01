@@ -10,7 +10,10 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+    <!-- not render-blocking: the board is drawn at once with the fallback fonts and the web fonts swap in when they arrive
+         (a slow or missing connection to Google Fonts no longer holds back the first screen) -->
+    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&family=Geist+Mono:wght@400;500;600&display=swap" onload="this.onload=null;this.rel='stylesheet'" />
+    <noscript><link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet" /></noscript>
     <script type="module" crossorigin src="/assets/index-B19in-Jr.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-A1n7IB55.css">
   </head>
