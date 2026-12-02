@@ -115,6 +115,12 @@ async function refresh() {
     // each part is drawn on its own: one odd value must not blank the rest of the page or make it say the server is down
     for (const part of [() => renderMarket(d.market), () => renderBoard(d.board), () => renderMyInvest(d.myinvest), () => renderVault(d.vault), () => {
       const cb = $('chip-board'); cb.textContent = d.board?.running ? '보드 켜짐' : '보드 꺼짐'; cb.className = `chip ${d.board?.running ? 'ok' : 'bad'}`;
+      const cm = $('chip-myinvest');
+      if (cm) {
+        const miLabel = d.myinvest?.remote ? '오라클' : 'MyInvest';
+        cm.textContent = d.myinvest?.running ? `${miLabel} 연결됨` : `${miLabel} 꺼짐`;
+        cm.className = `chip ${d.myinvest?.running ? 'ok' : 'bad'}`;
+      }
       const cv = $('chip-vault'); cv.textContent = d.vault?.found ? '볼트 연결됨' : '볼트 없음'; cv.className = `chip ${d.vault?.found ? 'ok' : 'bad'}`;
     }]) { try { part(); } catch (e) { console.error(e); } }
   } catch (e) {

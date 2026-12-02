@@ -95,21 +95,40 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
     }
   }
 
+  async function myinvestHealth(rawUrl) {
+    let remote = false;
+    let healthUrl = null;
+    try {
+      const u = new URL(rawUrl);
+      remote = !(u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+      healthUrl = `${u.origin}/api/health`;
+    } catch {
+      return { url: rawUrl, running: false, remote: false };
+    }
+    try {
+      const r = await fetchFn(healthUrl, { signal: AbortSignal.timeout(2500) });
+      return { url: rawUrl, running: Boolean(r && r.ok), remote };
+    } catch {
+      return { url: rawUrl, running: false, remote };
+    }
+  }
+
   async function hub() {
     const cfg = await readConfig(cfgFile);
     const vault = await findVault(cfg.vaultDir, env);
     const boardUrl = safeBoardUrl(cfg.boardUrl || env.JARVIS_BOARD, port);
     const myinvestUrl = safeMyInvestUrl(cfg.myinvestUrl || env.JARVIS_MYINVEST);
-    const [market, board, vaultInfo] = await Promise.all([
+    const [market, board, myinvest, vaultInfo] = await Promise.all([
       marketSnapshot(fetchFn, now()),
       boardHighlights(boardUrl, fetchFn),
+      myinvestHealth(myinvestUrl),
       (async () => {
         if (!vault) return { found: false };
         const days = await recentDaily(vault, 3);
         return { found: true, dir: tilde(vault), recent: days, next: nextSteps(days), git: await gitState(vault) };
       })(),
     ]);
-    return { now: now(), market, board: { url: boardUrl, mode: boardHost ? boardHost.status().mode : 'off', ...board }, myinvest: { url: myinvestUrl }, vault: vaultInfo };
+    return { now: now(), market, board: { url: boardUrl, mode: boardHost ? boardHost.status().mode : 'off', ...board }, myinvest, vault: vaultInfo };
   }
 
   return async function handle(req, res) {
