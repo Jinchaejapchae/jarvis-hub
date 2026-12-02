@@ -1,9 +1,12 @@
 // 자비스 허브: one local page that gathers the market, the board, and the vault's to-dos.
 // Everything stays on this computer. The server listens on 127.0.0.1 only.
+import { execFile, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { copyFile, readFile, mkdir, rename, writeFile } from 'node:fs/promises';
+import { copyFile, cp, readFile, readdir, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+const execFileAsync = promisify(execFile);
 import { boardHighlights } from './board.mjs';
 import { BoardHost, safeBoardUrl } from './boardhost.mjs';
 import { UsageIndex, claudeDir, readQuota } from './claude.mjs';
@@ -63,7 +66,7 @@ const parseObject = text => {
 };
 
 /** Builds the request handler. `deps` lets tests replace the network and the clock. */
-export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null, duo = null, dart = null } = {}) {
+export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null, duo = null, dart = null, onRestart = null } = {}) {
   const cfgFile = configPath(env);
   // settings changes run one after the other: two at once would each read the old file and the second write would drop the first one's field
   let queue = Promise.resolve();
@@ -203,6 +206,53 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
         return result.error ? json(res, result.status, { error: result.error }) : json(res, 200, { ok: true, ...(result.watchKr ? { watchKr: result.watchKr } : {}) });
       }
 
+      if (url.pathname === '/api/update' && req.method === 'POST') {
+        if (req.headers['x-jarvis'] !== '1' || !originOk(req.headers.origin)) return json(res, 403, { error: '허용되지 않은 요청입니다' });
+        const appRoot = resolve(HERE, '..');
+        const candidates = [
+          env.JARVIS_REPO,
+          appRoot,
+          join(homedir(), 'jarvis-hub'),
+          join(homedir(), 'Documents', 'GitHub', 'jarvis-hub'),
+          join(homedir(), 'Projects', 'jarvis-hub'),
+          join(homedir(), 'Desktop', 'jarvis-hub'),
+          join(homedir(), 'Jinchaejapchae', 'jarvis-hub'),
+        ].filter(Boolean);
+        let repoDir = null;
+        for (const c of candidates) {
+          try {
+            const st = await stat(join(c, '.git'));
+            if (st.isDirectory() || st.isFile()) { repoDir = c; break; }
+          } catch { /* try next */ }
+        }
+        if (!repoDir) return json(res, 404, { ok: false, error: 'jarvis-hub git 폴더를 찾지 못했습니다' });
+        try {
+          // Clear macOS app code signature inside repo so git pull never conflicts with local codesign
+          const macAppDir = join(repoDir, 'mac-app');
+          try {
+            for (const entry of await readdir(macAppDir)) {
+              if (entry.endsWith('.app')) await rm(join(macAppDir, entry, 'Contents', '_CodeSignature'), { recursive: true, force: true });
+            }
+          } catch { /* no mac-app folder */ }
+          const { stdout = '', stderr = '' } = await execFileAsync('git', ['-C', repoDir, 'pull', '--ff-only', 'origin', 'main'], { timeout: 30_000 });
+          const out = stdout.trim();
+          const err = stderr.trim();
+          const updated = !out.includes('Already up to date');
+          // If running from a copied .app bundle outside repoDir, sync updated server/ and web/ files into the running app
+          if (resolve(repoDir) !== resolve(appRoot)) {
+            for (const sub of ['server', 'web']) {
+              await cp(join(repoDir, sub), join(appRoot, sub), { recursive: true, force: true }).catch(() => {});
+            }
+          }
+          const restarting = Boolean((updated || resolve(repoDir) !== resolve(appRoot)) && typeof onRestart === 'function');
+          json(res, 200, { ok: true, updated, restarting, stdout: out, stderr: err });
+          if (restarting) setTimeout(() => onRestart(), 250);
+        } catch (e) {
+          return json(res, 500, { ok: false, error: e?.stderr?.trim() || e?.message || '업데이트에 실패했습니다' });
+        }
+        return;
+      }
+
       if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: '지원하지 않는 요청입니다' });
       if (url.pathname.startsWith('/api/')) return json(res, 404, { error: '없는 주소입니다' });
 
@@ -252,7 +302,26 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
   const usage = new UsageIndex({ dir: claudeDir() });
   const duo = createDuo({ usage: fileUsage(join(sup, 'duo-usage.json')), cap: cfg.duoDailyCap, claudeModel: cfg.duoClaudeModel || 'sonnet', geminiModel: cfg.duoGeminiModel || 'gemini-flash-latest' });
   const dart = createDart({ corpFile: join(sup, 'dart-corp.json'), stocks: async () => (await readConfig(cfgFile)).watchKr });
-  const server = createServer(createApp({ port, boardHost, usage, duo, dart }));
+  let server;
+  const onRestart = async () => {
+    if (closing) return;
+    closing = true;
+    duo.cancel();
+    await new Promise(r => setTimeout(r, 100));
+    await boardHost.stop().catch(() => {});
+    server.closeAllConnections?.();
+    server.close(() => {
+      const child = spawn(process.execPath, process.argv.slice(1), { detached: true, stdio: 'ignore', env: process.env });
+      child.unref();
+      process.exit(0);
+    });
+    setTimeout(() => {
+      const child = spawn(process.execPath, process.argv.slice(1), { detached: true, stdio: 'ignore', env: process.env });
+      child.unref();
+      process.exit(0);
+    }, 1500).unref();
+  };
+  server = createServer(createApp({ port, boardHost, usage, duo, dart, onRestart }));
   server.listen(port, '127.0.0.1', () => {
     console.log(`자비스 허브  →  http://localhost:${port}`);
     boardHost.start().then(st => console.log(`보드: ${st.mode} (${st.url})`)).catch(e => console.error('보드를 시작하지 못했습니다', e));
