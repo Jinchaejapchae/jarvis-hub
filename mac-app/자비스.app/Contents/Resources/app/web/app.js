@@ -243,6 +243,35 @@ $('tab-duo').addEventListener('click', () => show('duo'));
 $('tab-board').addEventListener('click', () => { show('board'); if (Date.now() - lastOk > 15000 || !boardInfo.running) refresh(); });
 $('tab-myinvest').addEventListener('click', () => show('myinvest'));
 $('to-board').addEventListener('click', () => { show('board'); if (Date.now() - lastOk > 15000 || !boardInfo.running) refresh(); });
+$('btn-hub-update')?.addEventListener('click', async () => {
+  const btn = $('btn-hub-update');
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '업데이트 확인 중…';
+  const r = await post('/api/update', {});
+  if (!r.ok) {
+    btn.textContent = '업데이트 실패';
+    alert(r.body?.error ?? '업데이트에 실패했습니다');
+    btn.disabled = false;
+    setTimeout(() => { btn.textContent = orig; }, 2500);
+    return;
+  }
+  if (!r.body.updated && !r.body.restarting) {
+    btn.textContent = '이미 최신 버전';
+    btn.disabled = false;
+    setTimeout(() => { btn.textContent = orig; }, 2500);
+    return;
+  }
+  btn.textContent = '재시작 중…';
+  for (let i = 0; i < 30; i++) {
+    await new Promise(ok => setTimeout(ok, 500));
+    try {
+      const p = await fetch('/api/ping', { cache: 'no-store', signal: timeout(2000) });
+      if (p.ok) { location.reload(); return; }
+    } catch { /* waiting for restarted server */ }
+  }
+  location.reload();
+});
 if (location.hash === '#board') show('board');
 if (location.hash === '#myinvest') show('myinvest');
 if (location.hash === '#duo') show('duo');
