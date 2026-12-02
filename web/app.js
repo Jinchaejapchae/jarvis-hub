@@ -113,7 +113,7 @@ async function refresh() {
     $('chip-age').textContent = '방금 갱신';
     $('greeting').textContent = greeting(new Date(d.now));
     // each part is drawn on its own: one odd value must not blank the rest of the page or make it say the server is down
-    for (const part of [() => renderMarket(d.market), () => renderBoard(d.board), () => renderVault(d.vault), () => {
+    for (const part of [() => renderMarket(d.market), () => renderBoard(d.board), () => renderMyInvest(d.myinvest), () => renderVault(d.vault), () => {
       const cb = $('chip-board'); cb.textContent = d.board?.running ? '보드 켜짐' : '보드 꺼짐'; cb.className = `chip ${d.board?.running ? 'ok' : 'bad'}`;
       const cv = $('chip-vault'); cv.textContent = d.vault?.found ? '볼트 연결됨' : '볼트 없음'; cv.className = `chip ${d.vault?.found ? 'ok' : 'bad'}`;
     }]) { try { part(); } catch (e) { console.error(e); } }
@@ -149,28 +149,53 @@ $('memo-form').addEventListener('submit', async e => {
 });
 $('cfg-form').addEventListener('submit', async e => {
   e.preventDefault();
-  const body = {}; if ($('cfg-vault').value.trim()) body.vaultDir = $('cfg-vault').value; if ($('cfg-board').value.trim()) body.boardUrl = $('cfg-board').value;
+  const body = {};
+  if ($('cfg-vault').value.trim()) body.vaultDir = $('cfg-vault').value;
+  if ($('cfg-board').value.trim()) body.boardUrl = $('cfg-board').value;
+  if ($('cfg-myinvest').value.trim()) body.myinvestUrl = $('cfg-myinvest').value;
   const r = await post('/api/config', body);
   $('cfg-msg').textContent = r.ok ? '저장했습니다' : r.body.error ?? '저장하지 못했습니다';
-  if (r.ok) refresh();
+  if (r.ok) {
+    if (body.myinvestUrl) $('myinvestframe').removeAttribute('src');
+    refresh();
+  }
 });
 refresh();
 
-// ---- the board tab: the board runs next to the hub (started by the hub) and is shown inside this page ----
+// ---- the board & MyInvest tabs: embedded inside the hub ----
+let myinvestInfo = { url: 'http://127.0.0.1:8765' };
+function renderMyInvest(m) {
+  if (m && typeof m.url === 'string' && m.url) myinvestInfo = { url: m.url };
+  const inp = $('cfg-myinvest');
+  if (inp && document.activeElement !== inp && myinvestInfo.url) inp.value = myinvestInfo.url;
+  syncMyInvestView();
+}
+
 let view = 'home';
 function show(v) {
   view = v;
   const board = v === 'board';
-  $('view-home').hidden = v !== 'home'; $('view-board').hidden = !board;
+  const myinvest = v === 'myinvest';
+  const framed = board || myinvest;
+  $('view-home').hidden = v !== 'home';
+  $('view-board').hidden = !board;
+  $('view-myinvest').hidden = !myinvest;
   $('view-duo').hidden = v !== 'duo';
   if (v === 'duo') duoRefresh();
-  for (const [id, on] of [['tab-home', v === 'home'], ['tab-board', board], ['tab-duo', v === 'duo']]) { $(id).classList.toggle('on', on); $(id).setAttribute('aria-selected', String(on)); }
-  document.body.classList.toggle('on-board', board);
-  $('zoom-ui').hidden = board; $('boardview-open').hidden = !board;
-  history.replaceState(null, '', board ? '#board' : v === 'duo' ? '#duo' : location.pathname);
+  for (const [id, on] of [['tab-home', v === 'home'], ['tab-board', board], ['tab-myinvest', myinvest], ['tab-duo', v === 'duo']]) {
+    $(id).classList.toggle('on', on);
+    $(id).setAttribute('aria-selected', String(on));
+  }
+  document.body.classList.toggle('on-board', framed);
+  $('zoom-ui').hidden = framed;
+  $('boardview-open').hidden = !framed;
+  if (!board) $('boardview-status').textContent = '';
+  history.replaceState(null, '', board ? '#board' : myinvest ? '#myinvest' : v === 'duo' ? '#duo' : location.pathname);
   syncBoardView();
+  syncMyInvestView();
 }
 const LOCAL_BOARD = /^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}\/?$/; // the board address goes into an iframe and a link: nothing else (javascript:, other sites) is ever used
+const SAFE_MYINVEST = /^https?:\/\/.+/;
 let boardRetry = null;
 function syncBoardView() {
   if (view !== 'board') return;
@@ -185,6 +210,20 @@ function syncBoardView() {
     frame.hidden = true; msg.hidden = false; msg.textContent = boardText(boardInfo);
     clearTimeout(boardRetry); // one retry loop at a time (every tab click used to start another)
     if (['managed', 'external'].includes(boardInfo.mode)) boardRetry = setTimeout(() => { if (view === 'board' && !boardInfo.running) refresh(); }, 3000); // keep looking while it starts
+  }
+}
+function syncMyInvestView() {
+  if (view !== 'myinvest') return;
+  const frame = $('myinvestframe'), msg = $('myinvest-msg');
+  const url = String(myinvestInfo.url ?? '').trim();
+  const ok = SAFE_MYINVEST.test(url);
+  $('boardview-open').href = ok ? url : '#';
+  if (ok) {
+    msg.hidden = true; frame.hidden = false;
+    if (frame.getAttribute('src') !== url) frame.setAttribute('src', url);
+  } else {
+    frame.hidden = true; msg.hidden = false;
+    msg.textContent = '설정에서 MyInvest 서버 주소를 입력하세요.';
   }
 }
 // ---- the text size of the home page (the board has its own magnifier: hover a name in it) ----
@@ -202,8 +241,10 @@ applyUi();
 $('tab-home').addEventListener('click', () => show('home'));
 $('tab-duo').addEventListener('click', () => show('duo'));
 $('tab-board').addEventListener('click', () => { show('board'); if (Date.now() - lastOk > 15000 || !boardInfo.running) refresh(); });
+$('tab-myinvest').addEventListener('click', () => show('myinvest'));
 $('to-board').addEventListener('click', () => { show('board'); if (Date.now() - lastOk > 15000 || !boardInfo.running) refresh(); });
 if (location.hash === '#board') show('board');
+if (location.hash === '#myinvest') show('myinvest');
 if (location.hash === '#duo') show('duo');
 
 
@@ -235,9 +276,6 @@ function renderClaude(d) {
     if (d.quota.fiveHour) qbox.append(qrow('5시간 한도', d.quota.fiveHour, d.now));
     if (d.quota.sevenDay) qbox.append(qrow('주간 한도', d.quota.sevenDay, d.now));
   }
-  if (!d.quota && !claudeHowShown) { $('claude-how').open = true; claudeHowShown = true; } // opened once, then left to the reader
-  $('claude-cmd').textContent = `"statusLine": { "type": "command", "command": ${JSON.stringify(d.statusline.command)} }`;
-  $('claude-setup').textContent = d.statusline.setup;
   if (!d.sessions.length) list.append(el('li', 'empty', '최근 6시간 안에 움직인 Claude Code 세션이 없습니다'));
   for (const s of d.sessions) {
     const li = el('li');
@@ -250,16 +288,6 @@ function renderClaude(d) {
   for (const m of models) { const tr = el('tr'); tr.append(el('td', null, modelName(m)), el('td', null, cell(d.windows.h5, m)), el('td', null, cell(d.windows.today, m)), el('td', null, cell(d.windows.d7, m))); body.append(tr); }
   tbl.hidden = !models.length;
 }
-// "copy" buttons: the text of the box next to them; if the browser refuses, the text is selected so Cmd+C works
-for (const [btn, box] of [['claude-setup-copy', 'claude-setup'], ['claude-cmd-copy', 'claude-cmd']]) {
-  $(btn).addEventListener('click', async () => {
-    const pre = $(box);
-    try { await navigator.clipboard.writeText(pre.textContent); $(btn).textContent = '복사했습니다'; }
-    catch { const r = document.createRange(); r.selectNodeContents(pre); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); $(btn).textContent = '선택했습니다. Cmd+C를 누르세요'; }
-    setTimeout(() => { $(btn).textContent = btn.includes('setup') ? '명령 복사' : '줄 복사'; }, 2500);
-  });
-}
-let claudeHowShown = false;
 let claudeBusy = false;
 async function refreshClaude() {
   if (claudeBusy || document.hidden) return;

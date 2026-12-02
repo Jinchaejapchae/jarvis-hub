@@ -23,6 +23,7 @@
   <nav class="tabs" aria-label="화면" role="tablist">
     <button type="button" id="tab-home" class="tab on" role="tab" aria-selected="true">홈</button>
     <button type="button" id="tab-board" class="tab" role="tab" aria-selected="false">오더플로우 보드</button>
+    <button type="button" id="tab-myinvest" class="tab" role="tab" aria-selected="false">MyInvest</button>
     <button type="button" id="tab-duo" class="tab" role="tab" aria-selected="false">둘이 같이</button>
     <div class="tools">
       <span id="boardview-status" class="muted"></span>
@@ -38,6 +39,11 @@
   <section id="view-board" class="boardview" hidden aria-label="오더플로우 보드">
     <p id="boardview-msg" class="empty" hidden></p>
     <div class="boardstage"><iframe id="boardframe" title="오더플로우 보드" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups" hidden></iframe></div>
+  </section>
+
+  <section id="view-myinvest" class="boardview" hidden aria-label="MyInvest">
+    <p id="myinvest-msg" class="empty" hidden></p>
+    <div class="boardstage"><iframe id="myinvestframe" title="MyInvest" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups" hidden></iframe></div>
   </section>
 
   <section id="view-duo" class="duoview" hidden aria-label="둘이 같이">
@@ -83,16 +89,6 @@
         <thead><tr><th>모델</th><th>최근 5시간</th><th>오늘</th><th>최근 7일</th></tr></thead>
         <tbody></tbody>
       </table>
-      <details id="claude-how" class="how">
-        <summary>남은 사용량을 보려면 (한 번만 설정)</summary>
-        <p class="hint">남은 사용량은 Anthropic 서버가 알려 주는 값이라, Claude Code의 <b>상태 줄</b> 기능으로만 받을 수 있습니다. 허브는 한도 퍼센트와 모델 이름만 저장하고 대화 내용은 저장하지 않습니다.</p>
-        <p class="hint"><b>가장 쉬운 방법:</b> 아래 명령을 복사해 터미널에 붙여 넣고 실행하세요. 바뀔 내용을 보여 주고 y를 눌러야 적용하며, 원래 파일은 백업하고 쓰던 상태 줄은 그대로 함께 보입니다.</p>
-        <pre id="claude-setup"></pre>
-        <button id="claude-setup-copy" type="button" class="copy">명령 복사</button>
-        <p class="hint">직접 넣으려면 <code>~/.claude/settings.json</code>에 이 줄을 추가하세요.</p>
-        <pre id="claude-cmd"></pre>
-        <button id="claude-cmd-copy" type="button" class="copy">줄 복사</button>
-      </details>
       <p class="hint">이 Mac에서 돌아가는 Claude Code 세션만 보입니다(클라우드 세션은 볼 수 없습니다). 대화 기록의 형식은 Claude Code 내부용이라 버전이 바뀌면 틀릴 수 있습니다.</p>
     </section>
 
@@ -149,6 +145,7 @@
         <form id="cfg-form" class="cfg">
           <label>볼트 폴더 <input id="cfg-vault" placeholder="예: ~/claude-config/vault" /></label>
           <label>보드 주소 <input id="cfg-board" placeholder="http://localhost:5199" /></label>
+          <label>MyInvest 주소 <input id="cfg-myinvest" placeholder="예: http://127.0.0.1:8765 또는 클라우드 주소" /></label>
           <button type="submit">저장</button> <span id="cfg-msg" class="muted" role="status"></span>
         </form>
       </details>

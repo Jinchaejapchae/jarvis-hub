@@ -78,10 +78,25 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
     claude: async () => { if (!usage) throw new Error('no index'); return usage.summary(); },
   });
 
+  function safeMyInvestUrl(raw, fallback = 'http://127.0.0.1:8765') {
+    const s = typeof raw === 'string' ? raw.trim() : '';
+    if (!s) return fallback;
+    try {
+      const u = new URL(s);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return fallback;
+      const isLocal = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+      if (isLocal && String(u.port || '') === String(port)) return fallback;
+      return u.toString();
+    } catch {
+      return fallback;
+    }
+  }
+
   async function hub() {
     const cfg = await readConfig(cfgFile);
     const vault = await findVault(cfg.vaultDir, env);
     const boardUrl = safeBoardUrl(cfg.boardUrl || env.JARVIS_BOARD, port);
+    const myinvestUrl = safeMyInvestUrl(cfg.myinvestUrl || env.JARVIS_MYINVEST);
     const [market, board, vaultInfo] = await Promise.all([
       marketSnapshot(fetchFn, now()),
       boardHighlights(boardUrl, fetchFn),
@@ -91,7 +106,7 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
         return { found: true, dir: tilde(vault), recent: days, next: nextSteps(days), git: await gitState(vault) };
       })(),
     ]);
-    return { now: now(), market, board: { url: boardUrl, mode: boardHost ? boardHost.status().mode : 'off', ...board }, vault: vaultInfo };
+    return { now: now(), market, board: { url: boardUrl, mode: boardHost ? boardHost.status().mode : 'off', ...board }, myinvest: { url: myinvestUrl }, vault: vaultInfo };
   }
 
   return async function handle(req, res) {
@@ -174,6 +189,11 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
           if (typeof body.boardUrl === 'string' && body.boardUrl.trim()) {
             if (safeBoardUrl(body.boardUrl, port, null) === null) return { status: 400, error: '보드 주소는 http://localhost:포트 형식이어야 하고, 허브 자신의 포트일 수 없습니다' };
             cfg.boardUrl = body.boardUrl.trim();
+          }
+          if (typeof body.myinvestUrl === 'string' && body.myinvestUrl.trim()) {
+            const cleanMi = safeMyInvestUrl(body.myinvestUrl, null);
+            if (cleanMi === null) return { status: 400, error: 'MyInvest 주소는 http:// 또는 https:// 형식이어야 하고, 허브 자신의 포트일 수 없습니다' };
+            cfg.myinvestUrl = cleanMi;
           }
           let watchKr;
           if (Array.isArray(body.watchKr)) { watchKr = cleanStocks(body.watchKr); cfg.watchKr = watchKr; }
