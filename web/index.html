@@ -8,34 +8,37 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <header class="top">
-    <div>
-      <h1>자비스 <span class="sub">허브</span></h1>
-      <p id="greeting" class="muted"></p>
-    </div>
-    <div class="chips">
-      <span id="chip-board" class="chip">보드 …</span>
-      <span id="chip-vault" class="chip">볼트 …</span>
-      <span id="chip-age" class="chip ghost">…</span>
-    </div>
-  </header>
+  <div class="topbar">
+    <header class="top">
+      <div>
+        <h1>자비스 <span class="sub">허브</span></h1>
+        <p id="greeting" class="muted"></p>
+      </div>
+      <div class="chips">
+        <span id="chip-board" class="chip">보드 …</span>
+        <span id="chip-myinvest" class="chip">오라클 …</span>
+        <span id="chip-vault" class="chip">볼트 …</span>
+        <span id="chip-age" class="chip ghost">…</span>
+      </div>
+    </header>
 
-  <nav class="tabs" aria-label="화면" role="tablist">
-    <button type="button" id="tab-home" class="tab on" role="tab" aria-selected="true">홈</button>
-    <button type="button" id="tab-board" class="tab" role="tab" aria-selected="false">오더플로우 보드</button>
-    <button type="button" id="tab-myinvest" class="tab" role="tab" aria-selected="false">MyInvest</button>
-    <button type="button" id="tab-duo" class="tab" role="tab" aria-selected="false">둘이 같이</button>
-    <div class="tools">
-      <span id="boardview-status" class="muted"></span>
-      <span id="zoom-ui" class="zoom">
-        <span class="muted">글씨</span>
-        <button type="button" id="uz-out" aria-label="글씨 줄이기">가−</button>
-        <button type="button" id="uz-in" aria-label="글씨 키우기">가+</button>
-      </span>
-      <button type="button" id="btn-hub-update" class="ghost">최신 업데이트</button>
-      <a id="boardview-open" href="#" target="_blank" rel="noopener" hidden>새 탭</a>
-    </div>
-  </nav>
+    <nav class="tabs" aria-label="화면" role="tablist">
+      <button type="button" id="tab-home" class="tab on" role="tab" aria-selected="true">홈</button>
+      <button type="button" id="tab-board" class="tab" role="tab" aria-selected="false">오더플로우 보드</button>
+      <button type="button" id="tab-myinvest" class="tab" role="tab" aria-selected="false">MyInvest</button>
+      <button type="button" id="tab-duo" class="tab" role="tab" aria-selected="false">둘이 같이</button>
+      <div class="tools">
+        <span id="boardview-status" class="muted"></span>
+        <span id="zoom-ui" class="zoom">
+          <span class="muted">글씨</span>
+          <button type="button" id="uz-out" aria-label="글씨 줄이기">가−</button>
+          <button type="button" id="uz-in" aria-label="글씨 키우기">가+</button>
+        </span>
+        <button type="button" id="btn-hub-update" class="ghost">최신 업데이트</button>
+        <a id="boardview-open" href="#" target="_blank" rel="noopener" hidden>새 탭</a>
+      </div>
+    </nav>
+  </div>
 
   <section id="view-board" class="boardview" hidden aria-label="오더플로우 보드">
     <p id="boardview-msg" class="empty" hidden></p>
