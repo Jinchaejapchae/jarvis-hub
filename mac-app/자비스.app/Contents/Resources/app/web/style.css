@@ -108,3 +108,9 @@ body.on-board #boardview-status { white-space: nowrap; overflow: hidden; text-ov
 #boardframe, #myinvestframe { width: 100%; height: max(420px, calc(100dvh - var(--bar))); border: 0; display: block; }
 #boardframe[hidden], #myinvestframe[hidden] { display: none; }
 .foot { max-width: 1100px; margin: 0 auto; padding: 4px 20px 30px; font-size: 12px; }
+.auth-overlay { position: fixed; inset: 0; z-index: 9999; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.auth-card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 26px 24px; max-width: 380px; width: 100%; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.22); }
+.auth-card h2 { margin: 0 0 6px; font-size: 20px; }
+.auth-code-input { text-align: center; font-size: 26px; letter-spacing: 8px; font-weight: 700; padding: 12px; margin: 14px 0 12px; }
+.otp-box { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+.otp-secret { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; letter-spacing: 1px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; word-break: break-all; user-select: all; }
