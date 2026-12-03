@@ -175,7 +175,8 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
         if (url.pathname === '/api/duo/check') return json(res, 200, await duo.check());
         if (url.pathname === '/api/duo') {
           const body = parseObject(await readBody(req, 40_000)); // 4000 characters can be 24 KB once every one is escaped (\u0001)
-          return json(res, 200, await duo.run(body.question));
+          const mode = body.mode === 'collab' ? 'collab' : 'parallel';
+          return json(res, 200, await duo.run(body.question, { mode }));
         }
         return json(res, 404, { error: '없는 주소입니다' });
       }
