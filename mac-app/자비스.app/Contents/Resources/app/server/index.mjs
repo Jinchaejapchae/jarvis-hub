@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { copyFile, cp, readFile, readdir, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 import { boardHighlights } from './board.mjs';
@@ -302,7 +303,8 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('server/index.mjs') || process.argv[1]?.endsWith('server.mjs')) {
+const isMain = Boolean(process.argv[1]) && (import.meta.url === pathToFileURL(resolve(process.argv[1])).href || /[\\/]server[\\/]index\.mjs$/.test(process.argv[1]) || /[\\/]server\.mjs$/.test(process.argv[1]));
+if (isMain) {
   const port = Number(process.env.PORT ?? 5290);
   const cfgFile = configPath();
   const cfg = await readConfig(cfgFile);
