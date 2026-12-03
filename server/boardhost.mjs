@@ -86,6 +86,7 @@ export class BoardHost {
     const child = this.spawn(this.nodePath, [this.serverFile], {
       env: { ...process.env, PORT: String(port), FLOW_CACHE_DIR: this.cacheDir, JARVIS_PARENT_PID: String(process.pid) }, // the board ends itself if this hub is killed without warning
       stdio: ['ignore', fd, fd],
+      windowsHide: true,
     });
     this.child = child;
     this.state = 'managed';
