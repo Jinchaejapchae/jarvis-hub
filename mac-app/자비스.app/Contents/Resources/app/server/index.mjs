@@ -2,6 +2,7 @@
 // Everything stays on this computer. The server listens on 127.0.0.1 only.
 import { execFile, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { existsSync } from 'node:fs';
 import { copyFile, cp, readFile, readdir, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
@@ -310,8 +311,11 @@ if (isMain) {
   const cfg = await readConfig(cfgFile);
   const sup = supportDir(); // one folder for the settings, the board cache, the status files and the status line script
   // The board that ships inside this app (Contents/Resources/app/board). JARVIS_MANAGE_BOARD=0 turns the hosting off.
+  const primaryBoard = resolve(HERE, '..', 'board', 'server', 'server.mjs');
+  const bundledBoard = resolve(HERE, '..', 'mac-app', '자비스.app', 'Contents', 'Resources', 'app', 'board', 'server', 'server.mjs');
+  const boardServerFile = process.env.JARVIS_BOARD_SERVER ?? (existsSync(primaryBoard) ? primaryBoard : bundledBoard);
   const boardHost = new BoardHost({
-    serverFile: process.env.JARVIS_BOARD_SERVER ?? resolve(HERE, '..', 'board', 'server', 'server.mjs'),
+    serverFile: boardServerFile,
     url: safeBoardUrl(cfg.boardUrl || process.env.JARVIS_BOARD, port),
     cacheDir: join(sup, 'board-cache'),
     logFile: join(sup, 'board.log'),
