@@ -1,6 +1,7 @@
 // 자비스 허브: one local page that gathers the market, the board, and the vault's to-dos.
 // Everything stays on this computer. The server listens on 127.0.0.1 only.
 import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { copyFile, cp, readFile, readdir, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -17,6 +18,7 @@ import { createDuo, fileUsage } from './duo.mjs';
 import { cleanStocks, createDart } from './dart.mjs';
 import { createMcp } from './mcp.mjs';
 import { marketSnapshot } from './market.mjs';
+import { buildOtpAuthUri, generateTotpSecret, verifyTotp } from './totp.mjs';
 import { appendMemo, findVault, gitState, isVault, nextSteps, recentDaily } from './vault.mjs';
 
 const HERE = import.meta.dirname;
@@ -68,7 +70,7 @@ const parseObject = text => {
 };
 
 /** Builds the request handler. `deps` lets tests replace the network and the clock. */
-export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null, duo = null, dart = null, onRestart = null } = {}) {
+export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null, duo = null, dart = null, onRestart = null, onShutdown = null } = {}) {
   const cfgFile = configPath(env);
   // settings changes run one after the other: two at once would each read the old file and the second write would drop the first one's field
   let queue = Promise.resolve();
@@ -76,6 +78,42 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
   // a page of another site always sends its own Origin; a command line tool sends none
   const originOk = origin => origin === undefined || [`http://localhost:${port}`, `http://127.0.0.1:${port}`].includes(origin);
   const hostOk = host => !!host && [`localhost:${port}`, `127.0.0.1:${port}`].includes(host);
+
+  // ---- Optional Google Authenticator (TOTP) session lock for shared PCs ----
+  const SESSION_IDLE_MS = 15 * 60_000;
+  const sessions = new Map(); // token -> lastSeenMs
+  let pendingTotpSecret = null;
+  let failedAttempts = 0;
+  let lockUntilMs = 0;
+
+  const parseCookieToken = req => {
+    const raw = String(req.headers.cookie ?? '');
+    for (const part of raw.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx < 0) continue;
+      if (part.slice(0, idx).trim() === 'jarvis_sess') return part.slice(idx + 1).trim();
+    }
+    return '';
+  };
+  const isAuthed = (req, cfg) => {
+    if (!cfg?.totpSecret) return true;
+    const tok = parseCookieToken(req);
+    if (!tok || !sessions.has(tok)) return false;
+    const last = sessions.get(tok);
+    const cur = now();
+    if (cur - last > SESSION_IDLE_MS) {
+      sessions.delete(tok);
+      return false;
+    }
+    sessions.set(tok, cur);
+    return true;
+  };
+  const issueSessionCookie = () => {
+    const tok = randomBytes(24).toString('hex');
+    sessions.set(tok, now());
+    return `jarvis_sess=${tok}; Path=/; HttpOnly; SameSite=Lax`;
+  };
+  const clearSessionCookie = () => 'jarvis_sess=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
 
   const mcp = createMcp({
     market: () => marketSnapshot(fetchFn, now()),
@@ -141,6 +179,91 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
 
       // cheap and instant: lets the Mac app tell "the hub is running" from "some other server is on this port"
       if (url.pathname === '/api/ping' && req.method === 'GET') return json(res, 200, { app: 'jarvis-hub' });
+
+      // ---- Google Authenticator (TOTP) login / logout / setup ----
+      if (url.pathname === '/api/auth/status' && req.method === 'GET') {
+        const cfg = await readConfig(cfgFile);
+        const enabled = Boolean(cfg?.totpSecret);
+        return json(res, 200, { enabled, authenticated: isAuthed(req, cfg), idleTimeoutMin: Math.round(SESSION_IDLE_MS / 60_000) });
+      }
+      if (url.pathname.startsWith('/api/auth/') && req.method === 'POST') {
+        if (req.headers['x-jarvis'] !== '1' || !originOk(req.headers.origin)) return json(res, 403, { error: '허용되지 않은 요청입니다' });
+        const body = parseObject(await readBody(req));
+        const cfg = await readConfig(cfgFile);
+
+        if (url.pathname === '/api/auth/login') {
+          if (!cfg?.totpSecret) return json(res, 200, { ok: true, enabled: false });
+          const cur = now();
+          if (cur < lockUntilMs) {
+            const waitSec = Math.ceil((lockUntilMs - cur) / 1000);
+            return json(res, 429, { error: `너무 많이 틀렸습니다. ${waitSec}초 뒤에 다시 시도하세요` });
+          }
+          if (!verifyTotp(cfg.totpSecret, body.code, { nowMs: cur })) {
+            failedAttempts += 1;
+            if (failedAttempts >= 5) { lockUntilMs = cur + 60_000; failedAttempts = 0; }
+            return json(res, 401, { error: '구글 인증기 6자리 코드가 일치하지 않습니다' });
+          }
+          failedAttempts = 0;
+          lockUntilMs = 0;
+          return json(res, 200, { ok: true, authenticated: true }, { 'set-cookie': issueSessionCookie() });
+        }
+
+        if (url.pathname === '/api/auth/logout') {
+          sessions.clear();
+          const stopServer = Boolean(body.stopServer && typeof onShutdown === 'function');
+          json(res, 200, { ok: true, stopping: stopServer }, { 'set-cookie': clearSessionCookie() });
+          if (stopServer) setTimeout(() => onShutdown(), 200);
+          return;
+        }
+
+        if (url.pathname === '/api/auth/setup/start') {
+          if (cfg?.totpSecret && !isAuthed(req, cfg)) return json(res, 401, { error: '구글 OTP 로그인이 필요합니다', authRequired: true });
+          pendingTotpSecret = generateTotpSecret();
+          const uri = buildOtpAuthUri({ secret: pendingTotpSecret, account: 'JarvisHub', issuer: 'JarvisHub' });
+          return json(res, 200, { ok: true, secret: pendingTotpSecret, uri });
+        }
+
+        if (url.pathname === '/api/auth/setup/confirm') {
+          if (cfg?.totpSecret && !isAuthed(req, cfg)) return json(res, 401, { error: '구글 OTP 로그인이 필요합니다', authRequired: true });
+          if (!pendingTotpSecret) return json(res, 400, { error: '먼저 구글 OTP 등록을 시작해 주세요' });
+          if (!verifyTotp(pendingTotpSecret, body.code, { nowMs: now() })) {
+            return json(res, 400, { error: '6자리 코드가 맞지 않습니다. 폰의 Google Authenticator 숫자를 다시 확인해 주세요' });
+          }
+          const secretToSave = pendingTotpSecret;
+          pendingTotpSecret = null;
+          await serial(async () => {
+            const latest = await readConfig(cfgFile);
+            latest.totpSecret = secretToSave;
+            await writeConfig(cfgFile, latest);
+          });
+          return json(res, 200, { ok: true, enabled: true, authenticated: true }, { 'set-cookie': issueSessionCookie() });
+        }
+
+        if (url.pathname === '/api/auth/disable') {
+          if (!cfg?.totpSecret) return json(res, 200, { ok: true, enabled: false });
+          if (!isAuthed(req, cfg)) return json(res, 401, { error: '구글 OTP 로그인이 필요합니다', authRequired: true });
+          if (!verifyTotp(cfg.totpSecret, body.code, { nowMs: now() })) {
+            return json(res, 401, { error: '잠금을 해제하려면 현재 구글 OTP 6자리 코드가 필요합니다' });
+          }
+          sessions.clear();
+          await serial(async () => {
+            const latest = await readConfig(cfgFile);
+            delete latest.totpSecret;
+            await writeConfig(cfgFile, latest);
+          });
+          return json(res, 200, { ok: true, enabled: false }, { 'set-cookie': clearSessionCookie() });
+        }
+        return json(res, 404, { error: '없는 인증 주소입니다' });
+      }
+
+      // Enforce Google OTP session on ALL other /api/* routes when enabled
+      if (url.pathname.startsWith('/api/')) {
+        const cfg = await readConfig(cfgFile);
+        if (!isAuthed(req, cfg)) {
+          return json(res, 401, { error: '구글 OTP 로그인이 필요합니다', authRequired: true });
+        }
+      }
+
       if (url.pathname === '/api/hub' && req.method === 'GET') return json(res, 200, await hub());
 
       // What the Claude Code sessions on this computer are doing (names and numbers only, never message text).
@@ -347,7 +470,7 @@ if (isMain) {
       process.exit(0);
     }, 1500).unref();
   };
-  server = createServer(createApp({ port, boardHost, usage, duo, dart, onRestart }));
+  server = createServer(createApp({ port, boardHost, usage, duo, dart, onRestart, onShutdown: () => shutdown() }));
   server.listen(port, '127.0.0.1', () => {
     console.log(`자비스 허브  →  http://localhost:${port}`);
     boardHost.start().then(st => console.log(`보드: ${st.mode} (${st.url})`)).catch(e => console.error('보드를 시작하지 못했습니다', e));

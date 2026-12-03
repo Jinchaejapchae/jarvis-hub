@@ -107,6 +107,7 @@ async function refresh() {
   inflight = true;
   try {
     const r = await fetch('/api/hub', { cache: 'no-store', signal: timeout(20000) });
+    if (r.status === 401) { showAuthLock('세션이 만료되었습니다. Google Authenticator 6자리 코드를 입력하세요.'); return; }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const d = await r.json();
     lastOk = Date.now(); failedAt = 0;
@@ -460,3 +461,114 @@ $('dart-save').addEventListener('click', async () => {
 });
 setInterval(() => { if (!document.hidden) refreshDart(); }, 10 * 60_000);
 refreshDart();
+
+// ---- Google Authenticator (TOTP) lock, login, logout (wipes Toss/MyInvest & stops server) ----
+function wipeSensitiveViews() {
+  myinvestInfo = { url: '' };
+  const mf = $('myinvestframe');
+  if (mf) { mf.setAttribute('src', 'about:blank'); mf.removeAttribute('src'); mf.hidden = true; }
+  const bf = $('boardframe');
+  if (bf) { bf.setAttribute('src', 'about:blank'); bf.removeAttribute('src'); bf.hidden = true; }
+  if (view === 'myinvest' || view === 'board') show('home');
+}
+
+function showAuthLock(desc, stopped = false) {
+  wipeSensitiveViews();
+  const ov = $('auth-lock');
+  if (!ov) return;
+  ov.hidden = false;
+  if ($('auth-desc') && desc) $('auth-desc').textContent = desc;
+  const codeEl = $('auth-code');
+  const btnEl = $('btn-auth-login');
+  if (codeEl) { codeEl.hidden = stopped; codeEl.value = ''; }
+  if (btnEl) btnEl.hidden = stopped;
+  if (!stopped && codeEl) setTimeout(() => codeEl.focus(), 50);
+}
+
+function updateOtpUi(st) {
+  const enabled = Boolean(st?.enabled);
+  const badge = $('otp-state');
+  if (badge) {
+    badge.textContent = enabled ? `활성화됨 (${st.idleTimeoutMin ?? 15}분 자동잠금)` : '미설정 (잠금 꺼짐)';
+    badge.className = `chip ${enabled ? 'ok' : ''}`;
+  }
+  if ($('btn-auth-logout')) $('btn-auth-logout').hidden = !enabled;
+  if ($('btn-otp-disable')) $('btn-otp-disable').hidden = !enabled;
+  if ($('btn-otp-start')) $('btn-otp-start').textContent = enabled ? '구글 OTP 키 재발급' : '구글 OTP 등록 시작';
+}
+
+async function checkAuthStatus() {
+  try {
+    const r = await fetch('/api/auth/status', { cache: 'no-store', signal: timeout(5000) });
+    if (!r.ok) return;
+    const st = await r.json();
+    updateOtpUi(st);
+    if (st.enabled && !st.authenticated) {
+      showAuthLock('Google Authenticator 6자리 코드를 입력해 로그인하세요.');
+    } else if ($('auth-lock')) {
+      $('auth-lock').hidden = true;
+    }
+  } catch { /* server starting */ }
+}
+
+$('auth-form')?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const code = ($('auth-code')?.value || '').trim();
+  const errEl = $('auth-err');
+  errEl.textContent = '';
+  const r = await post('/api/auth/login', { code });
+  if (!r.ok) {
+    errEl.textContent = r.body?.error ?? '로그인에 실패했습니다';
+    if ($('auth-code')) { $('auth-code').value = ''; $('auth-code').focus(); }
+    return;
+  }
+  $('auth-lock').hidden = true;
+  await checkAuthStatus();
+  refresh();
+  refreshClaude();
+  refreshDart();
+});
+
+$('btn-auth-logout')?.addEventListener('click', async () => {
+  wipeSensitiveViews();
+  await post('/api/auth/logout', { stopServer: true });
+  showAuthLock('안전하게 로그아웃되었습니다. 토스증권(MyInvest)·볼트·자비스 서버가 모두 종료되었습니다. 다시 사용하려면 바탕화면 Jarvis Hub 아이콘을 실행하세요.', true);
+});
+
+$('btn-otp-start')?.addEventListener('click', async () => {
+  const msg = $('otp-msg');
+  msg.textContent = '설정 키 생성 중…';
+  const r = await post('/api/auth/setup/start', {});
+  if (!r.ok) { msg.textContent = r.body?.error ?? '생성 실패'; return; }
+  $('otp-secret').textContent = r.body.secret;
+  $('otp-setup-panel').hidden = false;
+  $('otp-confirm-code').value = '';
+  msg.textContent = '폰의 Google Authenticator에 위 설정 키를 등록한 뒤 6자리 코드를 입력하세요.';
+});
+
+$('btn-otp-copy')?.addEventListener('click', async () => {
+  const sec = $('otp-secret')?.textContent || '';
+  if (!sec) return;
+  try { await navigator.clipboard.writeText(sec); $('otp-msg').textContent = '설정 키를 복사했습니다.'; }
+  catch { $('otp-msg').textContent = '설정 키를 드래그해 복사하세요.'; }
+});
+
+$('btn-otp-confirm')?.addEventListener('click', async () => {
+  const code = ($('otp-confirm-code')?.value || '').trim();
+  const msg = $('otp-msg');
+  const r = await post('/api/auth/setup/confirm', { code });
+  if (!r.ok) { msg.textContent = r.body?.error ?? '코드 확인 실패'; return; }
+  $('otp-setup-panel').hidden = true;
+  msg.textContent = '구글 모바일 인증기 잠금이 활성화되었습니다! 이제 상단 🔒 로그아웃 버튼으로 언제든 잠그고 종료할 수 있습니다.';
+  checkAuthStatus();
+});
+
+$('btn-otp-disable')?.addEventListener('click', async () => {
+  const code = prompt('잠금을 해제하려면 Google Authenticator의 현재 6자리 코드를 입력하세요:');
+  if (!code) return;
+  const r = await post('/api/auth/disable', { code: code.trim() });
+  $('otp-msg').textContent = r.ok ? '구글 OTP 잠금이 해제되었습니다.' : (r.body?.error ?? '해제 실패');
+  if (r.ok) checkAuthStatus();
+});
+
+checkAuthStatus();

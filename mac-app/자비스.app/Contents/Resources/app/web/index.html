@@ -35,6 +35,7 @@
           <button type="button" id="uz-in" aria-label="글씨 키우기">가+</button>
         </span>
         <button type="button" id="btn-hub-update" class="ghost">최신 업데이트</button>
+        <button type="button" id="btn-auth-logout" class="ghost" hidden>🔒 로그아웃</button>
         <a id="boardview-open" href="#" target="_blank" rel="noopener" hidden>새 탭</a>
       </div>
     </nav>
@@ -166,9 +167,48 @@
           <label>MyInvest 주소 <input id="cfg-myinvest" placeholder="예: http://127.0.0.1:8765 또는 클라우드 주소" /></label>
           <button type="submit">저장</button> <span id="cfg-msg" class="muted" role="status"></span>
         </form>
+
+        <div class="otp-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <strong>🔐 공용 PC 잠금 (구글 모바일 인증기)</strong>
+            <span id="otp-state" class="chip">확인 중…</span>
+          </div>
+          <p class="hint" style="margin:0">
+            활성화하면 Google Authenticator 6자리 코드로 로그인해야 볼트·토스증권(MyInvest)에 접근할 수 있고, <b>🔒 로그아웃</b> 시 토스증권 화면과 서버가 즉시 종료됩니다. (15분 미사용 시 자동 잠금)
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" id="btn-otp-start">구글 OTP 등록 시작</button>
+            <button type="button" id="btn-otp-disable" class="ghost" hidden>잠금 해제</button>
+          </div>
+          <div id="otp-setup-panel" hidden style="display:grid;gap:8px">
+            <p class="hint" style="margin:0">1. 폰에서 <b>Google Authenticator</b> 앱 실행 → <b>+</b> → <b>설정 키 입력</b></p>
+            <p class="hint" style="margin:0">2. 계정: <b>JarvisHub</b> / 키 유형: <b>시간 기준</b> / 아래 설정 키 입력:</p>
+            <div style="display:flex;gap:8px;align-items:center">
+              <div id="otp-secret" class="otp-secret" style="flex:1"></div>
+              <button type="button" id="btn-otp-copy" class="ghost">키 복사</button>
+            </div>
+            <p class="hint" style="margin:0">3. 앱에 생성된 <b>6자리 숫자</b>를 아래에 입력해 등록을 완료하세요:</p>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input id="otp-confirm-code" type="tel" inputmode="numeric" maxlength="6" placeholder="6자리 코드" style="max-width:160px;text-align:center;letter-spacing:4px" />
+              <button type="button" id="btn-otp-confirm">등록 완료</button>
+            </div>
+          </div>
+          <span id="otp-msg" class="hint" role="status"></span>
+        </div>
       </details>
     </section>
   </main>
+
+  <div id="auth-lock" class="auth-overlay" hidden>
+    <form id="auth-form" class="auth-card">
+      <h2>🔐 자비스 허브 잠금</h2>
+      <p id="auth-desc" class="muted">Google Authenticator 6자리 코드를 입력해 로그인하세요.</p>
+      <input id="auth-code" class="auth-code-input" type="tel" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" required />
+      <button type="submit" id="btn-auth-login" style="width:100%">로그인</button>
+      <p id="auth-err" class="hint" style="margin:10px 0 0;color:var(--up)" role="alert"></p>
+    </form>
+  </div>
+
   <footer class="muted foot">자비스 허브 · 이 컴퓨터 안에서만 동작합니다 · 참고용이며 투자 권유가 아닙니다</footer>
   <script src="app.js"></script>
 </body>
