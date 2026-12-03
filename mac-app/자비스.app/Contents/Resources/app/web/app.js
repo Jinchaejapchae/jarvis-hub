@@ -365,12 +365,37 @@ function duoBusy(on) {
 $('duo-go').addEventListener('click', async () => {
   const q = $('duo-q').value;
   if (!q.trim()) { $('duo-msg').textContent = '질문을 먼저 쓰세요'; return; }
-  duoBusy(true); $('duo-msg').textContent = '두 쪽에 묻는 중입니다 (최대 2분)…';
+  const mode = document.querySelector('input[name="duo-mode"]:checked')?.value === 'parallel' ? 'parallel' : 'collab';
+  duoBusy(true);
+  $('duo-msg').textContent = mode === 'collab' ? '질문에 맞게 주담당 모델 배정 → 상호 보완 통합 중 (최대 2분)…' : '두 쪽에 묻는 중입니다 (최대 2분)…';
+  const fw = $('duo-final-wrap');
+  if (fw) {
+    fw.hidden = mode !== 'collab';
+    if (mode === 'collab') {
+      $('duo-final').textContent = '주담당 초안 작성 → 파트너 보완·통합 중…';
+      $('duo-final').className = 'duo-ans wait';
+      $('duo-final-ms').textContent = '';
+      $('duo-route-badge').textContent = '자동 배정 중…';
+    }
+  }
   for (const id of ['duo-c', 'duo-g']) { $(id).textContent = '기다리는 중…'; $(id).className = 'duo-ans wait'; }
   $('duo-c-ms').textContent = ''; $('duo-g-ms').textContent = '';
-  const r = await duoPost('/api/duo', { question: q }, 130000);
+  const r = await duoPost('/api/duo', { question: q, mode }, 180000);
   duoBusy(false);
-  if (!r.ok) { for (const id of ['duo-c', 'duo-g']) { $(id).textContent = ''; $(id).className = 'duo-ans'; } $('duo-msg').textContent = r.body.error ?? '실패했습니다'; duoRefresh(); return; }
+  if (!r.ok) {
+    if (fw) fw.hidden = true;
+    for (const id of ['duo-c', 'duo-g']) { $(id).textContent = ''; $(id).className = 'duo-ans'; }
+    $('duo-msg').textContent = r.body.error ?? '실패했습니다';
+    duoRefresh();
+    return;
+  }
+  if (fw && r.body.mode === 'collab' && r.body.final) {
+    fw.hidden = false;
+    $('duo-route-badge').textContent = r.body.routing?.reason ?? '자동 협업 완료';
+    duoSide($('duo-final'), $('duo-final-ms'), r.body.final);
+  } else if (fw) {
+    fw.hidden = true;
+  }
   duoSide($('duo-c'), $('duo-c-ms'), r.body.claude); duoSide($('duo-g'), $('duo-g-ms'), r.body.gemini);
   $('duo-msg').textContent = '';
   duoRefresh();

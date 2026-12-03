@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BILLING_ENV, MAX_QUESTION, askClaude, askGemini, claudeArgs, claudeEnv, claudeSettingsProblem, createDuo, fileUsage, findClaude, geminiProblem, parseClaudeOutput } from '../server/duo.mjs';
+import { BILLING_ENV, MAX_QUESTION, askClaude, askGemini, claudeArgs, claudeEnv, claudeSettingsProblem, createDuo, fileUsage, findClaude, geminiProblem, parseClaudeOutput, routeQuestion } from '../server/duo.mjs';
 import { createApp } from '../server/index.mjs';
 
 const KEY = 'AIzaFAKEKEY-do-not-leak-0123456789';
@@ -407,4 +407,45 @@ test('a question that is large once escaped (4000 control characters = 24 KB of 
   const long = await a.post('/api/duo', { question: 'x'.repeat(MAX_QUESTION + 1) });
   assert.equal(long.status, 400);
   assert.match((await long.json()).error, /자까지/);
+});
+
+test('organic collab mode: routes code to Claude lead -> Gemini synthesis, general to Gemini lead -> Claude synthesis, and falls back gracefully', async () => {
+  assert.equal(routeQuestion('이 파이썬 코드 버그 잡아줘').lead, 'claude');
+  assert.equal(routeQuestion('주말 여행 아이디어 추천해줘').lead, 'gemini');
+
+  const seen = [];
+  const duo = createDuo({
+    usage: { read: async () => 0, write: async () => {} },
+    getKey: async () => KEY,
+    hasKey: async () => true,
+    find: () => '/bin/claude',
+    ask: {
+      claude: async q => { seen.push(['claude', q]); return { ok: true, text: 'CLAUDE_DRAFT' }; },
+      gemini: async q => { seen.push(['gemini', q]); return { ok: true, text: 'GEMINI_FINAL' }; },
+    },
+  });
+  const res = await duo.run('파이썬 함수 리팩토링해줘', { mode: 'collab' });
+  assert.equal(res.mode, 'collab');
+  assert.equal(res.routing.lead, 'claude');
+  assert.equal(res.final.ok, true);
+  assert.equal(res.final.text, 'GEMINI_FINAL');
+  assert.equal(seen[0][0], 'claude');
+  assert.equal(seen[1][0], 'gemini');
+  assert.match(seen[1][1], /CLAUDE_DRAFT/);
+
+  // Fallback when lead fails: support answers original question directly
+  const fb = createDuo({
+    usage: { read: async () => 0, write: async () => {} },
+    getKey: async () => KEY,
+    hasKey: async () => true,
+    find: () => '/bin/claude',
+    ask: {
+      claude: async () => ({ ok: false, error: 'offline' }),
+      gemini: async q => ({ ok: true, text: `DIRECT:${q}` }),
+    },
+  });
+  const res2 = await fb.run('코드 버그 수정', { mode: 'collab' });
+  assert.equal(res2.final.ok, true);
+  assert.equal(res2.final.fallback, true);
+  assert.equal(res2.final.text, 'DIRECT:코드 버그 수정');
 });

@@ -227,6 +227,37 @@ export function fileUsage(file) {
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
+const CLAUDE_LEAD_RE = /(코드|버그|에러|오류|리팩토|설계|아키텍처|알고리즘|함수|클래스|디버깅|테스트|스크립트|쿼리|정규식|보안|최적화|리뷰|검증|보고서|계약|초안|번역|sql|python|javascript|typescript|react|next\.?js|node|html|css|bash|zsh|git|docker|api|json|yaml|http|linux|macos)/i;
+
+/** Decides which model leads and which model reviews/synthesizes based on question intent. */
+export function routeQuestion(question) {
+  const q = String(question ?? '');
+  if (CLAUDE_LEAD_RE.test(q) || q.includes('```')) {
+    return {
+      lead: 'claude',
+      support: 'gemini',
+      reason: '코드·설계·정밀 분석 → Claude 주도, Gemini 보완·통합',
+    };
+  }
+  return {
+    lead: 'gemini',
+    support: 'claude',
+    reason: '구조화·아이디어·전략 분석 → Gemini 주도, Claude 검증·통합',
+  };
+}
+
+function buildCollabPrompt(question, leadName, leadText) {
+  const leadLabel = leadName === 'claude' ? 'Claude' : 'Gemini';
+  return (
+    `[사용자 질문]\n${question}\n\n` +
+    `[1차 초안 (${leadLabel})]\n${leadText}\n\n` +
+    `[협업 지시]\n` +
+    `당신은 ${leadLabel}와 하나의 팀으로 협력하는 파트너입니다. 위 1차 초안을 검토하고:\n` +
+    `1. 좋은 핵심 내용은 살리고, 빠진 엣지케이스·리스크·실전 대안을 자연스럽게 덧붙여 주세요.\n` +
+    `2. "1차 초안에서~" 같은 메타 언급 없이, 두 모델의 장점이 합쳐진 하나의 완성된 최종 답변으로 한국어로 깔끔하게 정리해 주세요.`
+  );
+}
+
 export function createDuo({ usage, cap = DEFAULT_DAILY_CAP, claudeModel = 'sonnet', geminiModel = 'gemini-flash-latest', env = process.env, now = () => new Date(), ask = { claude: askClaude, gemini: askGemini }, getKey = keychainKey, hasKey = keychainHas, find = findClaude, spawn = nodeSpawn, fetchFn = fetch } = {}) {
   const dailyCap = Number.isInteger(cap) ? Math.max(1, Math.min(50, cap)) : DEFAULT_DAILY_CAP;
   let controller = null;
@@ -237,8 +268,8 @@ export function createDuo({ usage, cap = DEFAULT_DAILY_CAP, claudeModel = 'sonne
     return { available: true, running: !!controller, claude: { found: !!find(env) }, gemini: { keyStored: await hasKey(), model: geminiModel }, usage: { used: Math.min(await usage.read(date), dailyCap), cap: dailyCap } };
   }
 
-  /** Both sides at once. Throws only for things wrong with the request (400, 409, 429); a failing side is reported in the result. */
-  async function run(question) {
+  /** Runs either side-by-side ('parallel') or 2-stage organic collaboration ('collab'). */
+  async function run(question, { mode = 'parallel' } = {}) {
     if (typeof question !== 'string') throw httpError(400, '질문은 글자여야 합니다');
     const q = question.trim();
     if (!q) throw httpError(400, '질문이 비어 있습니다');
@@ -253,13 +284,38 @@ export function createDuo({ usage, cap = DEFAULT_DAILY_CAP, claudeModel = 'sonne
       await usage.write(date, used + 1); // counted when it starts: a failed run still used a call
       const signal = controller.signal;
       const key = await getKey();
-      const t0 = Date.now();
-      const timed = p => p.then(r => ({ ...r, ms: Date.now() - t0 }));
-      const [claude, gemini] = await Promise.all([
-        timed(ask.claude(q, { bin: find(env), model: claudeModel, env, spawn, signal })),
-        timed(ask.gemini(q, { key, model: geminiModel, fetchFn, signal })),
-      ]);
-      return { claude, gemini, usage: { used: used + 1, cap: dailyCap } };
+      const bin = find(env);
+      const callSide = (side, prompt) => {
+        const s0 = Date.now();
+        const p = side === 'claude'
+          ? ask.claude(prompt, { bin, model: claudeModel, env, spawn, signal })
+          : ask.gemini(prompt, { key, model: geminiModel, fetchFn, signal });
+        return p.then(r => ({ ...r, ms: Date.now() - s0 }));
+      };
+
+      if (mode === 'collab') {
+        const t0 = Date.now();
+        const routing = routeQuestion(q);
+        const leadRes = await callSide(routing.lead, q);
+        let supportRes;
+        if (leadRes.ok) {
+          supportRes = await callSide(routing.support, buildCollabPrompt(q, routing.lead, leadRes.text));
+        } else {
+          // Graceful fallback: if lead failed, support answers the original question directly
+          supportRes = await callSide(routing.support, q);
+        }
+        const claude = routing.lead === 'claude' ? leadRes : supportRes;
+        const gemini = routing.lead === 'gemini' ? leadRes : supportRes;
+        const final = supportRes.ok
+          ? { ok: true, text: supportRes.text, ms: Date.now() - t0, fallback: !leadRes.ok }
+          : leadRes.ok
+            ? { ok: true, text: leadRes.text, ms: Date.now() - t0, fallback: true }
+            : { ok: false, error: `${routing.lead}: ${leadRes.error} / ${routing.support}: ${supportRes.error}`, ms: Date.now() - t0 };
+        return { mode: 'collab', routing, final, claude, gemini, usage: { used: used + 1, cap: dailyCap } };
+      }
+
+      const [claude, gemini] = await Promise.all([callSide('claude', q), callSide('gemini', q)]);
+      return { mode: 'parallel', claude, gemini, usage: { used: used + 1, cap: dailyCap } };
     } finally {
       controller = null;
     }
