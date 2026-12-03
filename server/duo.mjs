@@ -43,8 +43,19 @@ export const claudeArgs = (model, system = SYSTEM_CLAUDE) => [
 /** The `claude` program: an explicit path, or the usual places, or the first one on PATH. */
 export function findClaude(env = process.env, exists = existsSync) {
   const home = homedir();
+  const isWin = process.platform === 'win32';
   const candidates = [env.JARVIS_CLAUDE_BIN, join(home, '.claude', 'local', 'claude'), join(home, '.local', 'bin', 'claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude'];
-  for (const dir of String(env.PATH ?? '').split(':').filter(Boolean)) candidates.push(join(dir, 'claude'));
+  if (isWin) {
+    candidates.push(join(home, '.local', 'bin', 'claude.exe'), join(home, '.claude', 'local', 'claude.exe'));
+    if (env.APPDATA) candidates.push(join(env.APPDATA, 'npm', 'claude.cmd'));
+  }
+  const sepChar = isWin ? ';' : ':';
+  for (const dir of String(env.PATH ?? '').split(sepChar).filter(Boolean)) {
+    if (isWin) {
+      candidates.push(join(dir, 'claude.exe'), join(dir, 'claude.cmd'));
+    }
+    candidates.push(join(dir, 'claude'));
+  }
   return candidates.find(c => c && exists(c)) ?? null;
 }
 
@@ -181,15 +192,30 @@ export async function askGemini(question, { key, model = 'gemini-flash-latest', 
   }
 }
 
-// ---- the key: the macOS Keychain (a terminal command puts it there; this only reads it) ----
+// ---- the key: macOS Keychain first; on Windows/Linux also supports env (JARVIS_GEMINI_KEY / GEMINI_API_KEY) or ~/.jarvis/gemini.key ----
 const sec = (args, timeout = 5000) => new Promise(res => execFile('security', args, { timeout }, (err, stdout) => res(err ? null : String(stdout))));
+const validGeminiKey = k => (k && /^[\x21-\x7e]{8,300}$/.test(k) ? k : null);
+const localGeminiKey = (env = process.env) => {
+  const fromEnv = validGeminiKey((env.JARVIS_GEMINI_KEY || env.GEMINI_API_KEY || '').trim());
+  if (fromEnv) return fromEnv;
+  try {
+    const file = join(env.JARVIS_HOME || join(homedir(), '.jarvis'), 'gemini.key');
+    return validGeminiKey(readFileSync(file, 'utf8').trim());
+  } catch {
+    return null;
+  }
+};
 /** Is a key stored? Asks for the item's existence only, so the Keychain does not even ask for permission. */
-export const keychainHas = async (platform = process.platform) => (platform === 'darwin' ? (await sec(['find-generic-password', '-s', KEYCHAIN_SERVICE])) != null : false);
-export const keychainKey = async (platform = process.platform) => {
-  if (platform !== 'darwin') return null;
-  const out = await sec(['find-generic-password', '-s', KEYCHAIN_SERVICE, '-w']);
-  const key = out?.trim();
-  return key && /^[\x21-\x7e]{8,300}$/.test(key) ? key : null;
+export const keychainHas = async (platform = process.platform, env = process.env) => {
+  if (platform === 'darwin') return (await sec(['find-generic-password', '-s', KEYCHAIN_SERVICE])) != null;
+  return localGeminiKey(env) != null;
+};
+export const keychainKey = async (platform = process.platform, env = process.env) => {
+  if (platform === 'darwin') {
+    const out = await sec(['find-generic-password', '-s', KEYCHAIN_SERVICE, '-w']);
+    return validGeminiKey(out?.trim());
+  }
+  return localGeminiKey(env);
 };
 
 // ---- the daily cap ----
