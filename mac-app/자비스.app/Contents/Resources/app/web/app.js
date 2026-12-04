@@ -101,9 +101,10 @@ function renderVault(v) {
 let lastOk = 0;
 let failedAt = 0;
 let inflight = false;
+let authLocked = false;
 const timeout = ms => (AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);
 async function refresh() {
-  if (inflight) return;
+  if (inflight || authLocked) return;
   inflight = true;
   try {
     const r = await fetch('/api/hub', { cache: 'no-store', signal: timeout(20000) });
@@ -131,7 +132,7 @@ async function refresh() {
     inflight = false;
   }
 }
-setInterval(() => { if (!document.hidden) refresh(); }, 60000);
+setInterval(() => { if (!document.hidden && !authLocked) refresh(); }, 60000);
 setInterval(() => {
   if (failedAt) { $('chip-age').textContent = '서버에 연결하지 못했습니다'; return; } // stays until a refresh works again
   if (lastOk) { const s = Math.round((Date.now() - lastOk) / 1000); $('chip-age').textContent = s < 5 ? '방금 갱신' : `${s}초 전 갱신`; }
@@ -326,11 +327,11 @@ function renderClaude(d) {
 }
 let claudeBusy = false;
 async function refreshClaude() {
-  if (claudeBusy || document.hidden) return;
+  if (claudeBusy || document.hidden || authLocked) return;
   claudeBusy = true;
   try { const r = await fetch('/api/claude', { cache: 'no-store', signal: timeout(30000) }); if (r.ok) renderClaude(await r.json()); } catch { /* the page keeps its last numbers */ } finally { claudeBusy = false; }
 }
-setInterval(() => { if (!document.hidden) refreshClaude(); }, 10000);
+setInterval(() => { if (!document.hidden && !authLocked) refreshClaude(); }, 10000);
 refreshClaude();
 
 
@@ -447,7 +448,7 @@ function renderDart(d) {
   }
 }
 async function refreshDart() {
-  if (dartBusy) return;
+  if (dartBusy || authLocked) return;
   dartBusy = true;
   try { const r = await fetch('/api/dart', { cache: 'no-store', headers: { 'x-jarvis': '1' }, signal: timeout(40000) }); if (r.ok) renderDart(await r.json()); } catch { /* keeps the last list */ } finally { dartBusy = false; }
 }
@@ -459,7 +460,7 @@ $('dart-save').addEventListener('click', async () => {
   $('dart-saved').textContent = !r || !r.ok ? '저장하지 못했습니다' : kept != null && kept < new Set(codes.map(c => c.toUpperCase())).size ? `${kept}개를 저장했습니다. 형식(영문 대문자·숫자 6자리)이 맞지 않은 코드는 뺐습니다` : '저장했습니다';
   if (r && r.ok) refreshDart();
 });
-setInterval(() => { if (!document.hidden) refreshDart(); }, 10 * 60_000);
+setInterval(() => { if (!document.hidden && !authLocked) refreshDart(); }, 10 * 60_000);
 refreshDart();
 
 // ---- Google Authenticator (TOTP) lock, login, logout (wipes Toss/MyInvest & stops server) ----
@@ -473,6 +474,7 @@ function wipeSensitiveViews() {
 }
 
 function showAuthLock(desc, stopped = false) {
+  authLocked = true;
   wipeSensitiveViews();
   const ov = $('auth-lock');
   if (!ov) return;
@@ -505,8 +507,9 @@ async function checkAuthStatus() {
     updateOtpUi(st);
     if (st.enabled && !st.authenticated) {
       showAuthLock('Google Authenticator 6자리 코드를 입력해 로그인하세요.');
-    } else if ($('auth-lock')) {
-      $('auth-lock').hidden = true;
+    } else {
+      authLocked = false;
+      if ($('auth-lock')) $('auth-lock').hidden = true;
     }
   } catch { /* server starting */ }
 }
@@ -522,6 +525,7 @@ $('auth-form')?.addEventListener('submit', async e => {
     if ($('auth-code')) { $('auth-code').value = ''; $('auth-code').focus(); }
     return;
   }
+  authLocked = false;
   $('auth-lock').hidden = true;
   await checkAuthStatus();
   refresh();
