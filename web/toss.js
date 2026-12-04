@@ -36,7 +36,7 @@ $('toss-keyform').addEventListener('submit', async e => {
     const d = await r.json().catch(() => ({}));
     if (r.ok && d.ok === true) {
       msg.textContent = ''; tossGen++; tossHas = true; tossGone = false; showKeyForm(false);
-      refreshTossAccount().then(refreshTossLive); refreshTossFlow();
+      refreshTossAccount().then(refreshTossLive); refreshTossFlow(); refreshTossInsight();
     } else msg.textContent = typeof d.error === 'string' ? d.error : '연결하지 못했습니다';
   } catch { msg.textContent = '서버에 연결하지 못했습니다. 허브가 켜져 있는지 확인하세요'; }
   finally { go.disabled = false; }
@@ -48,7 +48,7 @@ $('toss-forget').addEventListener('click', async () => {
   try { const r = await fetch('/api/toss/forget', { method: 'POST', headers: { 'x-jarvis': '1' }, signal: timeout(30000) }); d = await r.json().catch(() => ({})); ok = r.ok && d.ok === true; } catch { /* shown below */ }
   if (!ok) { msg.textContent = typeof d.error === 'string' ? d.error : '삭제하지 못했습니다. 허브가 켜져 있는지, 로그인(OTP)이 풀리지 않았는지 확인하세요'; return; } // the key is still saved: the page keeps saying so
   msg.textContent = ''; tossGen++; tossAcct = null; tossLive = null; tossHas = false;
-  tossOff('toss', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tflow', { hasKey: false }, '토스증권 키가 없습니다');
+  tossOff('toss', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tflow', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tins', { hasKey: false }, '토스증권 키가 없습니다');
 });
 
 function tile(label, value, sub, cls = '', amt = false) {
@@ -157,6 +157,45 @@ async function refreshTossFlow() {
 setInterval(() => { if (!document.hidden && tossHas) refreshTossAccount(); }, 20_000);
 setInterval(() => { if (!document.hidden && tossHas && tossAcct) refreshTossLive(); }, 3_000);
 setInterval(() => { if (!document.hidden && tossHas) refreshTossFlow(); }, 60_000);
-setInterval(() => { if (!document.hidden && !tossHas && !tossGone) { tossHas = true; refreshTossAccount(); refreshTossFlow(); } }, 120_000); // no key yet: look again now and then
+setInterval(() => { if (!document.hidden && !tossHas && !tossGone) { tossHas = true; refreshTossAccount(); refreshTossFlow(); refreshTossInsight(); } }, 120_000); // no key yet: look again now and then
 refreshTossAccount().then(refreshTossLive);
 refreshTossFlow();
+
+// 수급 연결: my holdings and the Order-Flow-Board against Toss's investor ranking (computed on this computer's server)
+function flowText(f) { return `${f.who} ${f.side === 'buy' ? '순매수' : '순매도'}${f.rank ? ` ${f.rank}위` : ''}${fin(f.amount) ? ` ${eok(f.amount)}` : ''}`; }
+function insRow(r, extra, cls) {
+  const li = el('li'); li.append(el('span', 'name', r.name || r.symbol));
+  const buys = (r.flows ?? []).filter(f => f.side === 'buy').length, sells = (r.flows ?? []).length - buys;
+  li.append(el('span', `pct ${cls ?? (buys > sells ? 'up' : sells > buys ? 'down' : '')}`.trim(), extra ?? ''));
+  li.append(el('span', 'meta', (r.flows ?? []).map(flowText).join(' · ') || '토스 상위 목록에 없음'));
+  return li;
+}
+function renderTossInsight(d) {
+  if (!d || d.ok !== true) { tossOff('tins', d, '수급 연결 정보를 받지 못했습니다'); return; }
+  $('tins-off').hidden = true; $('tins-body').hidden = false;
+  const held = $('tins-held'); clear(held);
+  if (!d.holdings) held.append(el('li', 'empty', '보유 종목을 받지 못했습니다'));
+  else if (!d.holdings.held) held.append(el('li', 'empty', '보유한 한국 종목이 없습니다'));
+  else if (!d.holdings.matched.length) held.append(el('li', 'empty', `보유 ${d.holdings.held}종목 중 오늘 수급 상위(투자자별 순매수·순매도 각 최대 5개)에 든 종목이 없습니다`));
+  else for (const r of d.holdings.matched) held.append(insRow(r));
+  const box = $('tins-board'); clear(box);
+  const b = d.board;
+  if (!b || b.running !== true) { const c = el('div', 'empty', '오더플로우 보드가 꺼져 있어 비교하지 못했습니다'); box.append(c); }
+  else {
+    for (const [title, list, empty] of [['같은 방향', b.agree, '없음'], ['엇갈림', b.conflict, '없음'], ['보드에만 있음', b.boardOnly, '없음'], ['토스에만 있음 (외국인·기관)', b.tossOnly, '없음']]) {
+      const col = el('div'); col.append(el('h3', '', title));
+      const ul = el('ul', 'rows');
+      for (const r of list ?? []) ul.append(insRow(r, r.board ? `보드 ${r.board}${r.mixed ? ' · 혼재' : ''}` : '', r.board === '매집' ? 'up' : r.board === '분산' ? 'down' : ''));
+      if (!(list ?? []).length) ul.append(el('li', 'empty', empty));
+      col.append(ul); box.append(col);
+    }
+  }
+  $('tins-meta').textContent = d.at ? `토스 기준 ${kst(d.at)}` : '';
+}
+let insBusy = -1;
+async function refreshTossInsight() {
+  const g = tossGen; if (insBusy === g) return; insBusy = g;
+  try { const d = await tossGet('insight'); if (d && g === tossGen) renderTossInsight(d); } finally { if (insBusy === g) insBusy = -1; }
+}
+setInterval(() => { if (!document.hidden && tossHas) refreshTossInsight(); }, 60_000);
+refreshTossInsight();

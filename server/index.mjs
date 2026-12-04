@@ -17,6 +17,7 @@ import { supportDir } from './statusline.mjs';
 import { createDuo, fileUsage } from './duo.mjs';
 import { cleanStocks, createDart } from './dart.mjs';
 import { createMcp } from './mcp.mjs';
+import { boardVsToss, holdingsFlow } from './insight.mjs';
 import { createToss, isKrSymbol, tossFailure } from './toss.mjs';
 import { createTossRouter, relayUrl, validRelayToken } from './toss-remote.mjs';
 import { marketSnapshot } from './market.mjs';
@@ -344,6 +345,15 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
           if (part === 'account') return json(res, 200, { available: true, ok: true, ...(await toss.account()) });
           if (part === 'flow') return json(res, 200, { available: true, ok: true, ...(await toss.flow()) });
           if (part === 'market') return json(res, 200, { available: true, ok: true, ...(await toss.market()) });
+          if (part === 'insight') {
+            // my Korean holdings and the Order-Flow-Board's lists against Toss's investor ranking. Only flow rows are returned: nothing of the holdings but which names matched.
+            const cfg = await readConfig(cfgFile);
+            const [flow, acct, board] = await Promise.allSettled([toss.flow(), toss.account(), boardHighlights(safeBoardUrl(cfg.boardUrl || env.JARVIS_BOARD, port), fetchFn)]);
+            if (flow.status === 'rejected') throw flow.reason; // without the ranking there is nothing to compare
+            if (!['foreigner', 'institution', 'individual'].some(k => flow.value.investors?.[k])) return json(res, 200, { available: true, ok: false, kind: 'partial', error: '토스에서 투자자별 수급 순위를 받지 못했습니다. 잠시 뒤 다시 시도합니다' }); // not "nothing matched": the ranking itself is missing
+            const at = flow.value.investors?.foreigner?.at ?? flow.value.investors?.institution?.at ?? null;
+            return json(res, 200, { available: true, ok: true, at, holdings: acct.status === 'fulfilled' ? holdingsFlow(acct.value, flow.value) : null, board: boardVsToss(board.status === 'fulfilled' ? board.value : null, flow.value) });
+          }
           if (part === 'live') {
             // the symbols come from the account's holdings and the watch list in settings; the account's own number never leaves toss.mjs
             const acct = await toss.account();

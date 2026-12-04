@@ -975,3 +975,59 @@ test('routes through the relay: live data and the key form reach the relay side,
   assert.ok(!after.includes('tossRelay') && !after.includes(TOKEN));
   void writeFile; L.toss.stopLive();
 });
+
+test('routes: insight matches my holdings and the board against the ranking, and leaks no amounts of mine, no account number, no key', async t => {
+  const { toss } = make();
+  const home = await mkdtemp(join(tmpdir(), 'tossins-'));
+  const server = createServer();
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const boardRow = (symbol, name) => ({ symbol, name, sector: 's', changePct: 2, price: 1, buildUp: { label: 'L' }, conviction: { held: 3, counted: 4 }, relativeVolume: 2 });
+  const fetchFn = async url => {
+    const u = String(url);
+    if (!u.startsWith('http://localhost:5199/api/flow/kr')) throw new Error('offline');
+    const up = u.includes('ACCUMULATION');
+    return new Response(JSON.stringify({ marketOpen: false, asOf: 'B', results: up ? [boardRow('005930.KS', '삼성전자')] : [boardRow('999990', '보드만')] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  server.on('request', createApp({ port, env: { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') }, toss, fetchFn }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const get = (headers = { 'x-jarvis': '1' }) => fetch(`http://127.0.0.1:${port}/api/toss/insight`, { headers });
+  assert.equal((await get({})).status, 403);
+  const text = await (await get()).text();
+  const d = JSON.parse(text);
+  assert.equal(d.ok, true);
+  assert.equal(d.holdings.held, 1); // 005930 only: AAPL is a US stock
+  assert.equal(d.holdings.matched[0].symbol, '005930');
+  assert.equal(d.board.running, true);
+  assert.ok(d.board.agree.some(x => x.symbol === '005930') && d.board.boardOnly.some(x => x.symbol === '999990'));
+  assert.ok(!text.includes(ACCOUNT_NO) && !text.includes(SECRET) && !text.includes(ID) && !/tok-\d/.test(text));
+  assert.ok(!/"quantity"|"avgPrice"|"lastPrice"|"pl"|"value"|"cash"/.test(text));
+});
+
+test('routes: insight without a board still answers (holdings part), and with the ranking failing it is an error, not an empty page', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'tossins2-'));
+  const run = async toss => {
+    const server = createServer();
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    const port = server.address().port;
+    server.on('request', createApp({ port, env: { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') }, toss, fetchFn: async () => { throw new Error('offline'); } }));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    return (await fetch(`http://127.0.0.1:${port}/api/toss/insight`, { headers: { 'x-jarvis': '1' } })).json();
+  };
+  const off = await run(make().toss);
+  assert.equal(off.ok, true); assert.deepEqual(off.board, { running: false }); assert.equal(off.holdings.held, 1);
+  const bad = await run(make({ '/api/v1/rankings/investor-trading': () => json(403, { error: { code: 'ip-not-allowed' } }), '/api/v1/sectors/rankings': () => json(403, { error: { code: 'ip-not-allowed' } }), '/api/v1/market-indicators/prices': () => json(403, { error: { code: 'ip-not-allowed' } }) }).toss);
+  assert.notEqual(bad.ok, true); assert.equal(bad.kind, 'ip');
+});
+
+test('routes: insight with the investor ranking missing (other parts fine) says so, it does not claim "nothing matched"', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'tossins3-'));
+  const { toss } = make({ '/api/v1/rankings/investor-trading': () => json(500, { error: { code: 'x' } }) });
+  const server = createServer();
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  server.on('request', createApp({ port, env: { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') }, toss, fetchFn: async () => { throw new Error('offline'); } }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const d = await (await fetch(`http://127.0.0.1:${port}/api/toss/insight`, { headers: { 'x-jarvis': '1' } })).json();
+  assert.equal(d.ok, false); assert.match(d.error, /수급 순위/); assert.equal(d.holdings, undefined);
+});
