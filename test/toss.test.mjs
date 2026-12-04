@@ -1053,7 +1053,7 @@ test('candles: junk rows are dropped, count is kept within 1..200, a bad symbol 
   const r = await toss.candles({ symbol: 'AAPL', interval: '1m', count: 9999 });
   assert.equal(r.candles.length, 1); assert.equal(r.candles[0].h, 2);
   assert.equal(srv.calls.find(c => c.path === '/api/v1/candles').query.count, '200');
-  for (const bad of [{ symbol: '../x' }, { symbol: '' }, { symbol: '005930', interval: '5m' }, {}]) await assert.rejects(toss.candles(bad), TossError);
+  for (const bad of [{ symbol: '../x' }, { symbol: '' }, { symbol: '005930', interval: '2h' }, {}]) await assert.rejects(toss.candles(bad), TossError);
   await toss.candles({ symbol: 'AAPL', interval: '1m', count: 9999 });
   assert.equal(srv.calls.filter(c => c.path === '/api/v1/candles').length, 1);
 });

@@ -156,6 +156,6 @@ body.tossmask .amt { filter: blur(7px); user-select: none; }
 .chartbar label { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 .chartbar select, .chartbar input { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); min-width: 0; max-width: 100%; }
 .chartbar select { flex: 1 1 auto; text-overflow: ellipsis; }
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
-.seg button { border: 0; background: transparent; color: var(--ink); padding: 4px 12px; cursor: pointer; font: inherit; }
+.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; max-width: 100%; }
+.seg button { border: 0; background: transparent; color: var(--ink); padding: 4px 10px; cursor: pointer; font: inherit; }
 .seg button.on { background: var(--accent); color: var(--card); }

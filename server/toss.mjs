@@ -139,6 +139,50 @@ function memo(now) {
   return run;
 }
 
+
+// ---------------------------------------------------------------- candle units
+// Toss serves two units only: '1m' and '1d' (GET /api/v1/candles). The other units are built here by merging them, the way an app does:
+//   3/5/10/15/30/60-minute bars from the 1-minute bars (buckets start at the market's regular open: KR 09:00, US 09:30, exchange local time),
+//   weekly (Monday-based) and monthly bars from the daily bars.
+export const CANDLE_UNITS = ['1m', '3m', '5m', '10m', '15m', '30m', '60m', '1d', '1w', '1M'];
+const MINUTE_UNIT = { '1m': 1, '3m': 3, '5m': 5, '10m': 10, '15m': 15, '30m': 30, '60m': 60 };
+const OPEN = { KR: { tz: 'Asia/Seoul', min: 9 * 60 }, US: { tz: 'America/New_York', min: 9 * 60 + 30 } };
+const SESSION_MIN = 390; // regular session: KR 09:00-15:30, US 09:30-16:00
+const tzFormats = {};
+function localClock(ms, tz) {
+  const f = (tzFormats[tz] ??= new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }));
+  const p = Object.fromEntries(f.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, min: Number(p.hour) * 60 + Number(p.minute) };
+}
+const sumVol = rows => { const v = rows.map(r => r.v).filter(x => typeof x === 'number'); return v.length ? v.reduce((a, b) => a + b, 0) : null; };
+function merge(rows) { // rows oldest first: open of the first, close of the last, extremes of all, volume summed, stamped with the last member's time
+  return { t: rows.at(-1).t, o: rows[0].o, h: Math.max(...rows.map(r => r.h)), l: Math.min(...rows.map(r => r.l)), c: rows.at(-1).c, v: sumVol(rows) };
+}
+function groupBy(rows, keyOf) {
+  const out = []; let key = null, cur = [];
+  for (const r of rows) { const k = keyOf(r); if (k !== key && cur.length) { out.push(merge(cur)); cur = []; } key = k; cur.push(r); }
+  if (cur.length) out.push(merge(cur));
+  return out;
+}
+/** 1-minute bars (oldest first; a bar's time is its END) -> N-minute bars. The first and the last bar of a day may be partial. */
+export function mergeMinutes(rows, n, market) {
+  const o = OPEN[market] ?? OPEN.KR;
+  return groupBy(rows, r => {
+    const c = localClock(Date.parse(r.t) - 60_000, o.tz);
+    let off = c.min - o.min;
+    if (off === SESSION_MIN) off = SESSION_MIN - 1; // the print at exactly the closing time (closing auction) belongs to the last bucket, not to a one-minute bucket of its own
+    return `${c.date}|${Math.floor(off / n)}`;
+  });
+}
+/** Daily bars (oldest first, time = the trading day at local midnight) -> weekly ('1w') or monthly ('1M') bars. */
+export function mergeDays(rows, unit, market = 'KR') {
+  const tz = (OPEN[market] ?? OPEN.KR).tz;
+  // the date is the one written in the stamp; a stamp in UTC is first read on the exchange's clock (a Korean midnight is 15:00Z of the day before)
+  const dateOf = r => (/(Z|[+-]00:?00)$/.test(r.t) ? localClock(Date.parse(r.t), tz).date : r.t.slice(0, 10));
+  const week = date => { const [y, m, d] = date.split('-').map(Number); const t = new Date(Date.UTC(y, m - 1, d)); t.setUTCDate(t.getUTCDate() - ((t.getUTCDay() + 6) % 7)); return t.toISOString().slice(0, 10); };
+  return groupBy(rows, r => (unit === '1M' ? dateOf(r).slice(0, 7) : week(dateOf(r))));
+}
+
 /** `deps`: { creds(), fetchFn, now(), sleep(ms), WebSocketCtor, wsUrl, base } so tests replace the network, the clock and the key. */
 export function createToss({ keyFile = null, creds = () => keychainCreds(process.platform, keyFile), saveCreds = (id, secret) => saveKeychainCreds(id, secret, { file: keyFile }), deleteCreds = () => deleteKeychainCreds({ file: keyFile }), fetchFn = fetch, now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)), WebSocketCtor = globalThis.WebSocket, wsUrl = TOSS_WS, base = TOSS_BASE, accountSeq = async () => null, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const cache = memo(now);
@@ -319,22 +363,52 @@ export function createToss({ keyFile = null, creds = () => keychainCreds(process
 
 
   // ---------------------------------------------------------------- candles (OHLCV) for the chart; spec: GET /api/v1/candles, newest first, at most 200 per call
-  /** { currency, candles: [{ t, o, h, l, c, v }] } oldest first. `interval` is '1d' or '1m'. Market data only: nothing of the account. */
+  const candleRow = r => ({ t: time(r?.timestamp), o: num(r?.openPrice), h: num(r?.highPrice), l: num(r?.lowPrice), c: num(r?.closePrice), v: num(r?.volume) });
+  const candleOk = r => r.t && [r.o, r.h, r.l, r.c].every(x => x !== null && x > 0) && r.h >= r.l && r.o <= r.h && r.o >= r.l && r.c <= r.h && r.c >= r.l;
+  const candleRefused = e => (e instanceof TossError && e.kind === 'other' ? new TossError('other', '이 종목의 봉을 받지 못했습니다 (종목 코드를 확인하세요. 1분봉은 일부 종목에서 지원되지 않을 수 있습니다)') : e);
+  /** Up to `need` bars of one native unit ('1m' or '1d'), following the spec's `nextBefore` page by page (at most 200 per call, 6 calls). Oldest first. */
+  async function candlePages(code, unit, need) {
+    const byTime = new Map(); let before = null, currency = null, complete = false, partial = false;
+    const t0 = now();
+    for (let page = 0; page < 6 && byTime.size < need; page++) {
+      if (page > 0 && now() - t0 > 12_000) { partial = true; break; } // the caller (relay 25 s, page 20 s) must not run out first: show what is gathered
+      let res;
+      try { res = await get('/api/v1/candles', { query: { symbol: code, interval: unit, count: Math.min(200, need - byTime.size + (before ? 1 : 0)), before } }); } catch (e) {
+        if (page === 0) throw candleRefused(e);
+        if (e instanceof TossError && FATAL.has(e.kind) && e.kind !== 'network') throw e; // the key is gone: not a short history
+        partial = true; break; // a later page failed (a timeout included): the bars gathered so far are shown
+      }
+      const before0 = byTime.size;
+      for (const raw of (Array.isArray(res?.candles) ? res.candles : []).slice(0, 200)) { const r = candleRow(raw); if (candleOk(r) && !byTime.has(Date.parse(r.t))) byTime.set(Date.parse(r.t), r); }
+      currency ??= cur(res?.candles?.[0]?.currency);
+      const next = time(res?.nextBefore);
+      if (!next) { complete = true; break; } // the history starts here
+      if (byTime.size === before0 || next === before) break; // a page with nothing new, or the same cursor again: never loop
+      before = next;
+    }
+    return { rows: [...byTime.entries()].sort((a, b) => a[0] - b[0]).map(e => e[1]), currency, complete, partial };
+  }
+  /** { symbol, interval, currency, candles: [{ t, o, h, l, c, v }] } oldest first, the latest `count` bars. Market data only: nothing of the account.
+   *  Units: see CANDLE_UNITS. The minute and the week/month units are merged here from Toss's 1-minute and daily bars. */
   const candleKeys = new Set();
   function candles({ symbol, interval = '1d', count = 100 } = {}) {
-    const code = sym(symbol)?.toUpperCase() ?? null, iv = interval === '1m' ? '1m' : interval === '1d' ? '1d' : null;
+    const code = sym(symbol)?.toUpperCase() ?? null, iv = CANDLE_UNITS.includes(interval) ? interval : null;
     if (!code || !iv) return Promise.reject(new TossError('other', '종목 코드나 봉 단위가 올바르지 않습니다'));
     const n = Number.isInteger(count) ? Math.min(200, Math.max(1, count)) : 100;
     const key = `candles:${code}:${iv}:${n}`;
     candleKeys.delete(key); candleKeys.add(key);
     while (candleKeys.size > 40) { const old = candleKeys.values().next().value; candleKeys.delete(old); cache.drop(old); } // the memo does not grow with every symbol ever looked at
-    return cache(key, iv === '1d' ? 300_000 : 30_000, async () => {
-      const res = await get('/api/v1/candles', { query: { symbol: code, interval: iv, count: n } }).catch(e => { throw e instanceof TossError && e.kind === 'other' ? new TossError('other', '이 종목의 봉을 받지 못했습니다 (종목 코드를 확인하세요. 1분봉은 일부 종목에서 지원되지 않을 수 있습니다)') : e; });
-      const seen = new Set();
-      const rows = (Array.isArray(res?.candles) ? res.candles : []).slice(0, 200).map(r => ({ t: time(r?.timestamp), o: num(r?.openPrice), h: num(r?.highPrice), l: num(r?.lowPrice), c: num(r?.closePrice), v: num(r?.volume) }))
-        .filter(r => r.t && [r.o, r.h, r.l, r.c].every(x => x !== null && x > 0) && r.h >= r.l && r.o <= r.h && r.o >= r.l && r.c <= r.h && r.c >= r.l && !seen.has(Date.parse(r.t)) && seen.add(Date.parse(r.t)));
-      rows.sort((a, b) => Date.parse(a.t) - Date.parse(b.t)); // the spec lists the newest first; the chart wants the oldest first
-      return { symbol: code, interval: iv, currency: cur(res?.candles?.[0]?.currency), candles: rows };
+    const minutes = MINUTE_UNIT[iv] ?? null;
+    return cache(key, minutes ? 30_000 : 300_000, async () => {
+      // how many native bars the asked number of merged bars needs (a 1-minute call carries at most 200, so a few calls: capped at 1,000 minutes / 1,200 days)
+      // (one bucket more than asked: when the history is cut by the cap the oldest bucket is only partly filled and is dropped)
+      const native = minutes ? '1m' : '1d', need = minutes ? Math.min(1000, (n + 1) * minutes) : Math.min(1200, iv === '1w' ? (n + 1) * 5 : iv === '1M' ? (n + 1) * 22 : n);
+      const { rows, currency, complete, partial } = await candlePages(code, native, need);
+      const market = isKrSymbol(code) ? 'KR' : 'US', isMerged = (minutes && minutes > 1) || iv === '1w' || iv === '1M';
+      const merged = minutes && minutes > 1 ? mergeMinutes(rows, minutes, market) : iv === '1w' || iv === '1M' ? mergeDays(rows, iv, market) : rows;
+      if (isMerged && !complete && merged.length > 1) merged.shift(); // older history exists but was not fetched: the first bucket has missing bars
+      if (partial) cache.drop(key); // a cut-short answer is shown once, never kept for the next 30 s / 5 min
+      return { symbol: code, interval: iv, currency, candles: merged.slice(-n) };
     });
   }
 

@@ -297,6 +297,7 @@ setInterval(() => { if (!document.hidden && view === 'toss' && tossHas) refreshT
 
 // 종목 차트: candles from Toss (GET /api/v1/candles through this computer's server)
 let candleSym = null, candleIv = '1d', candleSeq = 0;
+const UNIT_TEXT = { '1m': '1분봉', '3m': '3분봉', '5m': '5분봉', '10m': '10분봉', '15m': '15분봉', '30m': '30분봉', '60m': '60분봉', '1d': '일봉', '1w': '주봉', '1M': '월봉' };
 const SYM_OK = /^[A-Za-z0-9.\-]{1,20}$/;
 function fillCandleSymbols() {
   const sel = $('tcandle-sym'), keep = candleSym; clear(sel);
@@ -316,12 +317,17 @@ async function refreshTossCandles() {
   if (!d || d.ok !== true) { box.append(el('div', 'empty', typeof d?.error === 'string' ? d.error : '차트를 받지 못했습니다')); $('tcandle-meta').textContent = ''; return; }
   const cur = d.currency;
   const fmt = n => (cur === 'USD' ? `$${num(n, 2)}` : `${won(n)}원`);
-  const dateFmt = t => { const ms = Date.parse(t); if (!Number.isFinite(ms)) return '—'; return iv === '1m' ? new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms)) : t.slice(5, 10); };
-  box.append(Charts.candleChart(d.candles, { label: `${sym} ${iv === '1m' ? '1분봉' : '일봉'}`, fmt, dateFmt }));
+  const isMinute = /^\d+m$/.test(iv); // '1M' (month) has a capital M
+  const dateFmt = t => { const ms = Date.parse(t); if (!Number.isFinite(ms)) return '—'; return isMinute ? new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms)) : iv === '1M' ? t.slice(0, 7) : t.slice(5, 10); };
+  box.append(Charts.candleChart(d.candles, { label: `${sym} ${UNIT_TEXT[iv] ?? iv}`, fmt, dateFmt }));
   const last = d.candles.at(-1), prev = d.candles.at(-2);
   $('tcandle-meta').textContent = last ? `${sym} · 종가 ${fmt(last.c)}${prev ? ` (${pct((last.c / prev.c - 1) * 100)})` : ''}` : '';
 }
 $('tcandle-sym').addEventListener('change', e => { if (e.target.value) { candleSym = e.target.value; $('tcandle-input').value = ''; refreshTossCandles(); } });
 $('tcandle-input').addEventListener('keydown', e => { if (e.key !== 'Enter') return; const v = e.target.value.trim().toUpperCase(); if (SYM_OK.test(v)) { candleSym = v; $('tcandle-sym').selectedIndex = -1; refreshTossCandles(); } else $('tcandle-meta').textContent = '종목 코드는 영문·숫자만 쓸 수 있습니다'; });
-for (const iv of ['1d', '1m']) $(`tcandle-${iv}`).addEventListener('click', () => { candleIv = iv; for (const k of ['1d', '1m']) { $(`tcandle-${k}`).classList.toggle('on', k === iv); $(`tcandle-${k}`).setAttribute('aria-pressed', String(k === iv)); } refreshTossCandles(); });
+for (const b of document.querySelectorAll('#tcandle-units button')) b.addEventListener('click', () => {
+  candleIv = b.dataset.iv;
+  for (const o of document.querySelectorAll('#tcandle-units button')) { o.classList.toggle('on', o === b); o.setAttribute('aria-pressed', String(o === b)); }
+  refreshTossCandles();
+});
 setInterval(() => { if (!document.hidden && view === 'toss' && tossHas) refreshTossCandles(); }, 60_000);

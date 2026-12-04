@@ -245,10 +245,10 @@
       <div class="chartbar">
         <label>종목 <select id="tcandle-sym"></select></label>
         <label>직접 입력 <input id="tcandle-input" placeholder="005930 / AAPL" maxlength="20" autocomplete="off" spellcheck="false" size="10"></label>
-        <span class="seg" role="group" aria-label="봉 단위"><button type="button" id="tcandle-1d" class="on" aria-pressed="true">일봉</button><button type="button" id="tcandle-1m" aria-pressed="false">1분봉</button></span>
+        <span class="seg" id="tcandle-units" role="group" aria-label="봉 단위"><button type="button" data-iv="1m" aria-pressed="false">1분</button><button type="button" data-iv="3m" aria-pressed="false">3분</button><button type="button" data-iv="5m" aria-pressed="false">5분</button><button type="button" data-iv="10m" aria-pressed="false">10분</button><button type="button" data-iv="15m" aria-pressed="false">15분</button><button type="button" data-iv="30m" aria-pressed="false">30분</button><button type="button" data-iv="60m" aria-pressed="false">60분</button><button type="button" data-iv="1d" class="on" aria-pressed="true">일</button><button type="button" data-iv="1w" aria-pressed="false">주</button><button type="button" data-iv="1M" aria-pressed="false">월</button></span>
       </div>
       <div id="tcandle-body"><div class="empty">종목을 고르면 차트가 나옵니다</div></div>
-      <p class="hint">토스증권 시세(봉 최대 200개). 빨강 상승 · 파랑 하락. 참고용이며 투자 권유가 아닙니다.</p>
+      <p class="hint">토스증권 시세. 토스는 1분봉과 일봉만 주기 때문에 3~60분봉은 1분봉(최근 약 1,000분)을, 주·월봉은 일봉(최근 약 5년)을 합쳐서 만듭니다. 분봉은 장 시작(한국 09:00, 미국 09:30) 기준으로 묶습니다. 빨강 상승 · 파랑 하락. 참고용이며 투자 권유가 아닙니다.</p>
     </section>
 
     <section class="card wide" aria-labelledby="t-tflow">
