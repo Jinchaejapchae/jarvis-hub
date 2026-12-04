@@ -204,7 +204,7 @@ function show(v) {
   if (!board) $('boardview-status').textContent = '';
   history.replaceState(null, '', board ? '#board' : myinvest ? '#myinvest' : v === 'duo' ? '#duo' : v === 'toss' ? '#toss' : location.pathname);
   if (was !== v) window.scrollTo(0, 0); // a new screen starts at its top
-  if (v === 'toss' && was !== 'toss' && typeof refreshTossFlow === 'function') { refreshTossFlow(); refreshTossLive(); } // these two only run while this tab is open
+  if (v === 'toss' && was !== 'toss' && typeof refreshTossFlow === 'function') { refreshTossFlow(); refreshTossLive(); refreshTossHistory(true); refreshTossCandles(); } // these two only run while this tab is open
   syncBoardView();
   syncMyInvestView();
 }

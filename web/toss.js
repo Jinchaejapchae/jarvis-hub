@@ -9,11 +9,12 @@ const kst = iso => { const t = Date.parse(iso); return Number.isFinite(t) ? new 
 const EVENT_TEXT = { PENDING: '접수', PARTIAL_FILL: '부분 체결', FILL: '체결', CANCELING: '취소 중', CANCELED: '취소됨', REPLACING: '정정 중', REPLACED: '정정됨', REJECTED: '거부됨', CANCEL_REJECTED: '취소 거부', REPLACE_REJECTED: '정정 거부', FILLED: '체결', PARTIAL_FILLED: '부분 체결' };
 const SIDE_TEXT = { BUY: '매수', SELL: '매도' };
 let tossHas = true, tossGone = false, tossAcct = null, tossLive = null;
+let histAt = 0, histPts = null; // the 자산 추이 cache (declared early: the mask switch below can redraw it)
 let tossIns = null; // the last 수급 연결 answer (the home summary mentions my names in the ranking)
 let tossGen = 0; // bumped when the key is saved or deleted: answers that were already on their way are thrown away
 
 const maskBoxes = [$('toss-mask'), $('tsum-mask')];
-const setMask = on => { document.body.classList.toggle('tossmask', on); for (const b of maskBoxes) b.checked = on; };
+const setMask = on => { document.body.classList.toggle('tossmask', on); for (const b of maskBoxes) b.checked = on; if (typeof renderHistory === 'function') renderHistory(); };
 try { setMask(localStorage.getItem('toss-mask') === '1'); } catch { /* storage unavailable */ }
 for (const b of maskBoxes) b.addEventListener('change', e => { setMask(e.target.checked); try { localStorage.setItem('toss-mask', e.target.checked ? '1' : '0'); } catch { /* storage unavailable */ } });
 
@@ -51,7 +52,7 @@ $('toss-forget').addEventListener('click', async () => {
   let d = {}, ok = false;
   try { const r = await fetch('/api/toss/forget', { method: 'POST', headers: { 'x-jarvis': '1' }, signal: timeout(30000) }); d = await r.json().catch(() => ({})); ok = r.ok && d.ok === true; } catch { /* shown below */ }
   if (!ok) { msg.textContent = typeof d.error === 'string' ? d.error : '삭제하지 못했습니다. 허브가 켜져 있는지, 로그인(OTP)이 풀리지 않았는지 확인하세요'; return; } // the key is still saved: the page keeps saying so
-  msg.textContent = ''; tossGen++; tossAcct = null; tossLive = null; tossIns = null; tossHas = false;
+  msg.textContent = ''; tossGen++; tossAcct = null; tossLive = null; tossIns = null; tossHas = false; histAt = 0; histPts = null; lastChartKey = ''; candleSeq++; candleSym = null; clear($('tasset-body')); clear($('tcandle-body')); clear($('toss-charts')); clear($('tcandle-sym')); $('tasset-meta').textContent = ''; $('tcandle-meta').textContent = ''; $('tcandle-input').value = '';
   tossOff('toss', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tflow', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tins', { hasKey: false }, '토스증권 키가 없습니다');
 });
 
@@ -69,6 +70,44 @@ function orderLine(o, nameOf) {
   li.append(el('span', 'meta amt', `${fin(o.quantity) ? `${o.quantity.toLocaleString('ko-KR')}주` : '—'} · ${px}${fin(o.filled) && o.filled > 0 ? ` · 체결 ${o.filled}주` : ''}${o.at ? ` · ${kst(o.at)}` : ''}`));
   return li;
 }
+// Toss's { krw, usd } totals never mix the currencies (krw = domestic stocks only, usd = overseas only): add the dollars at the dollar-won rate
+const wonOf = (pair, fx) => {
+  const krw = pair?.krw, usd = pair?.usd;
+  if (!fin(krw)) return { value: null, usd: null, partial: false };
+  if (!(fin(usd) && usd !== 0)) return { value: krw, usd: null, partial: false };
+  return fx ? { value: krw + usd * fx, usd, partial: false } : { value: krw, usd, partial: true };
+};
+const holdingRate = (h, live) => {
+  const lp = live?.prices?.[h.symbol], price = lp && fin(lp.price) ? lp.price : h.lastPrice;
+  return { price, lp, rate: fin(h.avgPrice) && h.avgPrice > 0 && fin(price) ? (price / h.avgPrice - 1) * 100 : fin(h.plRate) ? h.plRate * 100 : null };
+};
+// 내 계좌 charts: weight by stock (US stocks in won through the account's own total ratio), the Korea/US split, and the return of each holding
+let lastChartKey = '';
+function renderTossCharts(d, live) {
+  const fx = fin(d.fx) && d.fx > 0 ? d.fx : null; // dollar-won from Toss's exchange-rate (Toss's own totals never mix the two currencies)
+  const inWon = h => (h.currency === 'USD' || h.market === 'US' ? (fx && fin(h.value) ? h.value * fx : null) : h.value);
+  const items = d.items.map(h => ({ label: h.name || h.symbol, value: inWon(h), us: h.currency === 'USD' || h.market === 'US', rate: holdingRate(h, live).rate }));
+  const key = JSON.stringify([fx, items.map(x => [x.label, x.value, x.rate])]);
+  if (key === lastChartKey) return; // the 3-second live refresh redraws only when a number moved (a hover tooltip survives)
+  lastChartKey = key;
+  const box = $('toss-charts'); clear(box);
+  const left = el('div'); left.append(el('h3', '', '종목별 비중'));
+  const named = items.map(x => ({ label: x.label, value: x.value }));
+  const { total, slices } = Charts.slices(named);
+  left.append(Charts.donut(named, { label: '종목별 비중' }));
+  const droppedUs = items.some(x => x.us && x.value === null);
+  if (total > 0) {
+    const us = items.filter(x => x.us && fin(x.value)).reduce((a, x) => a + x.value, 0);
+    const usPct = Math.round(us / total * 100); // the two figures always add up to 100
+    if (!droppedUs) left.append(el('p', 'hint', `한국 ${100 - usPct}% · 미국 ${usPct}%${fx ? ` (환율 ${num(fx, 1)})` : ''}`)); // with dollar stocks left out the split would be wrong
+    if (!droppedUs && slices[0].frac >= 0.3) left.append(el('p', 'warnline', `${slices[0].label} 한 종목이 ${Math.round(slices[0].frac * 100)}%입니다 (30% 이상이면 알려 드립니다)`));
+  }
+  if (droppedUs) left.append(el('p', 'hint', '환율을 받지 못해 달러 종목은 비중에서 뺐습니다'));
+  const right = el('div'); right.append(el('h3', '', '종목별 수익률 (평균 매수가 대비)'));
+  const rows = items.filter(x => fin(x.rate)).map(x => ({ label: x.label, value: x.rate })).sort((a, b) => b.value - a.value);
+  right.append(Charts.signedBars(rows.map(r => ({ ...r, text: pct(r.value) })), { label: '종목별 수익률' }));
+  box.append(left, right);
+}
 function renderToss() {
   const d = tossAcct;
   if (!d || d.ok !== true) return;
@@ -78,13 +117,17 @@ function renderToss() {
   const T = d.totals ?? {};
   const tiles = $('toss-tiles'); clear(tiles);
   const rate = fin(T.plRate) ? T.plRate * 100 : null, drate = fin(T.dayRate) ? T.dayRate * 100 : null;
+  const fx = fin(d.fx) && d.fx > 0 ? d.fx : null;
+  const sub = w => (w.usd == null ? null : w.partial ? `국내만 · 해외 $${num(w.usd, 2)} 별도` : `해외 $${num(w.usd, 2)} 포함`);
+  const vw = wonOf(T.value, fx), pw = wonOf(T.pl, fx), dw = wonOf(T.dayPl, fx);
   tiles.append(
-    tile('평가금액', money(T.value?.krw, 'KRW'), fin(T.value?.usd) && T.value.usd ? money(T.value.usd, 'USD') : null, '', true),
-    tile('평가손익', money(T.pl?.krw, 'KRW'), pct(rate), dir(T.pl?.krw), true),
-    tile('오늘 손익', money(T.dayPl?.krw, 'KRW'), pct(drate), dir(T.dayPl?.krw), true),
+    tile('평가금액', money(vw.value, 'KRW'), sub(vw), '', true),
+    tile(pw.partial ? '평가손익 (국내만)' : '평가손익', money(pw.value, 'KRW'), pct(rate), dir(pw.value), true),
+    tile(dw.partial ? '오늘 손익 (국내만)' : '오늘 손익', money(dw.value, 'KRW'), pct(drate), dir(dw.value), true),
     tile('매수 가능', money(d.cash?.krw, 'KRW'), fin(d.cash?.usd) && d.cash.usd ? money(d.cash.usd, 'USD') : null, '', true),
   );
   renderTossSummary(d);
+  renderTossCharts(d, live);
   const ul = $('toss-rows'); clear(ul);
   const names = {};
   if (!d.items.length) ul.append(el('li', 'empty', '보유 종목이 없습니다'));
@@ -118,7 +161,7 @@ async function refreshTossAccount() {
     if (g !== tossGen) return; // the key changed while it was on its way
     if (!d) { tossAcct = null; tossOff('toss', null, '토스증권 정보를 받지 못했습니다'); return; } // the next poll tries again (tossHas stays on)
     if (d.ok !== true) { /* a key or IP problem is not fixed by asking every 20 s: the slow retry takes over */ tossHas = d.hasKey !== false && d.available !== false && !['creds', 'ip', 'blocked', 'forbidden', 'revoked', 'auth', 'relaytoken'].includes(d.kind); if (d.available === false) tossGone = true; tossAcct = null; tossOff('toss', d, '토스증권 정보를 받지 못했습니다'); return; }
-    tossHas = true; tossAcct = d; showKeyForm(false); renderToss();
+    tossHas = true; tossAcct = d; showKeyForm(false); renderToss(); fillCandleSymbols(); if (view === 'toss') { refreshTossHistory(); if (!$('tcandle-body').querySelector('svg')) refreshTossCandles(); }
   } finally { if (acctBusy === g) acctBusy = -1; }
 }
 async function refreshTossLive() {
@@ -140,18 +183,20 @@ function renderTossFlow(f, m) {
   for (const k of ['foreigner', 'institution', 'individual']) {
     const g = f?.investors?.[k];
     const col = el('div'); col.append(el('h3', '', NAMES[k]));
+    const flowMax = g ? Math.max(0, ...[...(g.buy ?? []), ...(g.sell ?? [])].map(r => (fin(r.amount) ? r.amount : 0))) : 0; // one scale for the buy and the sell list of this investor
     if (!g) { col.append(el('div', 'empty', '받지 못함')); box.append(col); continue; }
     for (const [label, rows, cls] of [['순매수 상위', g.buy, 'up'], ['순매도 상위', g.sell, 'down']]) {
       col.append(el('div', 'sub', label));
       const ul = el('ul', 'rows');
-      for (const r of rows ?? []) { const li = el('li'); li.append(el('span', 'name', r.name || r.symbol), el('span', `pct ${cls}`, eok(r.amount))); ul.append(li); }
+      for (const r of rows ?? []) { const li = el('li'); li.append(el('span', 'name', r.name || r.symbol), el('span', `pct ${cls}`, eok(r.amount)), Charts.miniBar(fin(r.amount) && flowMax > 0 ? r.amount / flowMax : 0, cls)); ul.append(li); }
       if (!(rows ?? []).length) ul.append(el('li', 'empty', '—'));
       col.append(ul);
     }
     box.append(col);
   }
   const sl = $('tflow-sectors'); clear(sl);
-  for (const s of f?.sectors ?? []) { const li = el('li'); li.append(el('span', 'name', s.name), el('span', `pct ${dir(s.changeRate)}`, pct(fin(s.changeRate) ? s.changeRate * 100 : null))); if (fin(s.amount)) li.append(el('span', 'meta', `거래대금 ${eok(s.amount)}`)); sl.append(li); }
+  const secMax = Math.max(0, ...(f?.sectors ?? []).map(x => (fin(x.changeRate) ? Math.abs(x.changeRate) : 0)));
+  for (const s of f?.sectors ?? []) { const li = el('li'); li.append(el('span', 'name', s.name), el('span', `pct ${dir(s.changeRate)}`, pct(fin(s.changeRate) ? s.changeRate * 100 : null))); if (fin(s.changeRate) && s.changeRate !== 0 && secMax > 0) li.append(Charts.miniBar(Math.abs(s.changeRate) / secMax, s.changeRate < 0 ? 'down' : 'up')); if (fin(s.amount)) li.append(el('span', 'meta', `거래대금 ${eok(s.amount)}`)); sl.append(li); }
   if (!(f?.sectors ?? []).length) sl.append(el('li', 'empty', '업종 정보를 받지 못했습니다'));
   const at = f?.investors?.foreigner?.at;
   $('tflow-meta').textContent = at ? `기준 ${kst(at)}` : '';
@@ -211,9 +256,72 @@ function renderTossSummary(d) {
   const T = d.totals ?? {};
   const t = $('tsum-tiles'); clear(t);
   const drate = fin(T.dayRate) ? T.dayRate * 100 : null;
-  t.append(tile('평가금액', money(T.value?.krw, 'KRW'), null, '', true), tile('오늘 손익', money(T.dayPl?.krw, 'KRW'), pct(drate), dir(T.dayPl?.krw), true));
+  const fx = fin(d.fx) && d.fx > 0 ? d.fx : null;
+  const vw = wonOf(T.value, fx), dw = wonOf(T.dayPl, fx);
+  const sub = w => (w.usd == null ? null : w.partial ? `국내만 · 해외 $${num(w.usd, 2)} 별도` : `해외 $${num(w.usd, 2)} 포함`);
+  t.append(tile('평가금액', money(vw.value, 'KRW'), sub(vw), '', true),
+    tile(dw.partial ? '오늘 손익 (국내만)' : '오늘 손익', money(dw.value, 'KRW'), pct(drate), dir(dw.value), true));
   const ins = tossIns;
   if (ins?.holdings?.held) { const m = ins.holdings.matched; t.append(tile('수급 상위에 든 내 종목', `${m.length}개`, m.length ? m.slice(0, 2).map(x => x.name || x.symbol).join(', ') : null, '', true)); }
   $('tsum-off').hidden = true; $('tsum-body').hidden = false;
   $('tsum-meta').textContent = d.accountType === 'BROKERAGE' ? '종합매매' : '';
 }
+
+// 자산 추이: one point a day, kept in a file on this computer by the server
+function renderHistory() {
+  if (histPts === null) return;
+  const masked = document.body.classList.contains('tossmask');
+  const box = $('tasset-body'); clear(box);
+  box.append(Charts.lineChart(histPts, { label: '총평가금액 추이', fmt: n => `${won(n)}원`, showValues: !masked })); // a hover tooltip would show the exact amount, so it carries only the date while the amounts are hidden
+  if (histPts.length >= 2) {
+    const a = histPts[0], b = histPts.at(-1), ch = b.v - a.v;
+    box.append(el('p', `amt ${ch >= 0 ? 'up' : 'down'}`, `${a.d} → ${b.d}: ${ch >= 0 ? '+' : ''}${won(ch)}원 (${pct((b.v / a.v - 1) * 100)})`));
+  }
+  $('tasset-meta').textContent = histPts.length ? `${histPts.length}일 기록` : '';
+}
+async function refreshTossHistory(force = false) {
+  if (!tossHas || !tossAcct) return; // no key (or nothing loaded yet): there is nothing to draw
+  if (!force && Date.now() - histAt < 5 * 60_000) return;
+  const g = tossGen; histAt = Date.now();
+  const d = await tossGet('history');
+  if (!d || d.ok !== true || g !== tossGen) { histAt = 0; return; }
+  histPts = (d.points ?? []).filter(p => fin(p.v));
+  renderHistory();
+}
+$('tasset-clear').addEventListener('click', async () => {
+  if (!confirm('이 컴퓨터에 쌓인 자산 추이 기록을 모두 지울까요? (되돌릴 수 없습니다)')) return;
+  try { const r = await fetch('/api/toss/history-clear', { method: 'POST', headers: { 'x-jarvis': '1' }, signal: timeout(15000) }); const d = await r.json().catch(() => ({})); if (!(r.ok && d.ok === true)) throw new Error('no'); } catch { $('tasset-meta').textContent = '지우지 못했습니다'; return; }
+  histPts = []; histAt = 0; renderHistory();
+});
+setInterval(() => { if (!document.hidden && view === 'toss' && tossHas) refreshTossHistory(); }, 60_000);
+
+// 종목 차트: candles from Toss (GET /api/v1/candles through this computer's server)
+let candleSym = null, candleIv = '1d', candleSeq = 0;
+const SYM_OK = /^[A-Za-z0-9.\-]{1,20}$/;
+function fillCandleSymbols() {
+  const sel = $('tcandle-sym'), keep = candleSym; clear(sel);
+  for (const h of tossAcct?.items ?? []) { const o = el('option', '', `${h.name || h.symbol} (${h.symbol})`); o.value = h.symbol; sel.append(o); }
+  if (!sel.options.length) { const o = el('option', '', '보유 종목 없음'); o.value = ''; sel.append(o); }
+  const ok = [...sel.options].some(o => o.value === keep);
+  if (ok) sel.value = keep;
+  else if (keep && $('tcandle-input').value) sel.selectedIndex = -1; // a typed symbol is shown: the list selects nothing, so picking any holding fires change
+  else candleSym = sel.value || null;
+}
+async function refreshTossCandles() {
+  const sym = candleSym; if (!sym || !SYM_OK.test(sym)) return;
+  const my = ++candleSeq, g = tossGen, iv = candleIv;
+  const d = await tossGet(`candles?symbol=${encodeURIComponent(sym)}&interval=${iv}&count=100`);
+  if (my !== candleSeq || g !== tossGen) return; // a newer choice or a new key: this answer is old
+  const box = $('tcandle-body'); clear(box);
+  if (!d || d.ok !== true) { box.append(el('div', 'empty', typeof d?.error === 'string' ? d.error : '차트를 받지 못했습니다')); $('tcandle-meta').textContent = ''; return; }
+  const cur = d.currency;
+  const fmt = n => (cur === 'USD' ? `$${num(n, 2)}` : `${won(n)}원`);
+  const dateFmt = t => { const ms = Date.parse(t); if (!Number.isFinite(ms)) return '—'; return iv === '1m' ? new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms)) : t.slice(5, 10); };
+  box.append(Charts.candleChart(d.candles, { label: `${sym} ${iv === '1m' ? '1분봉' : '일봉'}`, fmt, dateFmt }));
+  const last = d.candles.at(-1), prev = d.candles.at(-2);
+  $('tcandle-meta').textContent = last ? `${sym} · 종가 ${fmt(last.c)}${prev ? ` (${pct((last.c / prev.c - 1) * 100)})` : ''}` : '';
+}
+$('tcandle-sym').addEventListener('change', e => { if (e.target.value) { candleSym = e.target.value; $('tcandle-input').value = ''; refreshTossCandles(); } });
+$('tcandle-input').addEventListener('keydown', e => { if (e.key !== 'Enter') return; const v = e.target.value.trim().toUpperCase(); if (SYM_OK.test(v)) { candleSym = v; $('tcandle-sym').selectedIndex = -1; refreshTossCandles(); } else $('tcandle-meta').textContent = '종목 코드는 영문·숫자만 쓸 수 있습니다'; });
+for (const iv of ['1d', '1m']) $(`tcandle-${iv}`).addEventListener('click', () => { candleIv = iv; for (const k of ['1d', '1m']) { $(`tcandle-${k}`).classList.toggle('on', k === iv); $(`tcandle-${k}`).setAttribute('aria-pressed', String(k === iv)); } refreshTossCandles(); });
+setInterval(() => { if (!document.hidden && view === 'toss' && tossHas) refreshTossCandles(); }, 60_000);

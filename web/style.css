@@ -127,3 +127,35 @@ body.tossmask .amt { filter: blur(7px); user-select: none; }
 #toss-keyform label { display: grid; gap: 3px; font-size: 13px; }
 #toss-keyform input { padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: inherit; font: inherit; }
 .linkbtn { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+
+/* charts (토스증권 tab) */
+.donut { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.donut-svg { width: 130px; height: 130px; flex: none; }
+.legend { list-style: none; margin: 0; padding: 0; flex: 1; min-width: 150px; font-size: 13px; }
+.legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 2px 0; }
+.legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.legend .lpct { font-variant-numeric: tabular-nums; font-weight: 600; }
+.warnline { color: var(--warn); background: var(--warnbg); border-radius: 8px; padding: 6px 10px; margin: 8px 0 0; }
+.sbars { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.sbars li { display: grid; grid-template-columns: minmax(70px, 30%) minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 3px 0; }
+.sb-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-track { position: relative; height: 10px; background: var(--chip); border-radius: 5px; }
+.sb-track::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--muted); opacity: .6; }
+.sb-track i { position: absolute; top: 0; bottom: 0; border-radius: 5px; }
+.sb-track .sb-pos { left: 50%; background: var(--up); }
+.sb-track .sb-neg { right: 50%; background: var(--down); }
+.sb-val { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.minibar { grid-column: 1 / -1; display: block; height: 4px; background: var(--chip); border-radius: 2px; }
+.minibar i { display: block; height: 100%; border-radius: 2px; }
+.minibar .up { background: var(--up); } .minibar .down { background: var(--down); }
+.linebox { width: 100%; }
+.line-svg, .candle-svg { width: 100%; display: block; }
+.line-svg, .candle-svg { height: auto; }
+.line-axis { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 4px; flex-wrap: wrap; }
+.chartbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.chartbar label { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.chartbar select, .chartbar input { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); min-width: 0; max-width: 100%; }
+.chartbar select { flex: 1 1 auto; text-overflow: ellipsis; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.seg button { border: 0; background: transparent; color: var(--ink); padding: 4px 12px; cursor: pointer; font: inherit; }
+.seg button.on { background: var(--accent); color: var(--card); }

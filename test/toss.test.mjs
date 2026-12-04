@@ -1031,3 +1031,148 @@ test('routes: insight with the investor ranking missing (other parts fine) says 
   const d = await (await fetch(`http://127.0.0.1:${port}/api/toss/insight`, { headers: { 'x-jarvis': '1' } })).json();
   assert.equal(d.ok, false); assert.match(d.error, /수급 순위/); assert.equal(d.holdings, undefined);
 });
+
+// ---- candles (spec: GET /api/v1/candles, newest first, strings for numbers)
+const candle = (day, o, h, l, c, v = '1000') => ({ timestamp: `2026-03-${day}T00:00:00+09:00`, openPrice: String(o), highPrice: String(h), lowPrice: String(l), closePrice: String(c), volume: v, currency: 'KRW' });
+const CANDLES = { result: { candles: [candle(25, 71600, 72300, 71500, 72000), candle(24, 71200, 71800, 71000, 71600), candle(23, 70000, 70500, 69900, 70200)], nextBefore: null } };
+
+test('candles: the path is allowed, asked with symbol, interval and count, and the answer is oldest first with numbers', async () => {
+  assert.ok(READ_PATHS.has('/api/v1/candles'));
+  const { toss, srv } = make({ '/api/v1/candles': () => json(200, CANDLES) });
+  const r = await toss.candles({ symbol: '005930', interval: '1d', count: 3 });
+  assert.deepEqual(r.candles.map(c => c.c), [70200, 71600, 72000]);
+  assert.equal(r.candles[0].t, '2026-03-23T00:00:00+09:00'); assert.equal(r.currency, 'KRW'); assert.equal(r.interval, '1d');
+  const call = srv.calls.find(c => c.path === '/api/v1/candles');
+  assert.deepEqual(call.query, { symbol: '005930', interval: '1d', count: '3' }); assert.equal(call.method, 'GET');
+  assert.equal(call.headers['x-tossinvest-account'], undefined); // market data: no account header
+});
+
+test('candles: junk rows are dropped, count is kept within 1..200, a bad symbol or interval never reaches Toss, the same ask is shared', async () => {
+  const junk = { result: { candles: [candle(25, 1, 2, 1, 2), { timestamp: 'x', openPrice: '1', highPrice: '1', lowPrice: '1', closePrice: '1', volume: '1' }, candle(24, 5, 4, 6, 5), candle(23, '0x10', 3, 1, 2), candle(22, -1, 3, 1, 2), null] } };
+  const { toss, srv } = make({ '/api/v1/candles': () => json(200, junk) });
+  const r = await toss.candles({ symbol: 'AAPL', interval: '1m', count: 9999 });
+  assert.equal(r.candles.length, 1); assert.equal(r.candles[0].h, 2);
+  assert.equal(srv.calls.find(c => c.path === '/api/v1/candles').query.count, '200');
+  for (const bad of [{ symbol: '../x' }, { symbol: '' }, { symbol: '005930', interval: '5m' }, {}]) await assert.rejects(toss.candles(bad), TossError);
+  await toss.candles({ symbol: 'AAPL', interval: '1m', count: 9999 });
+  assert.equal(srv.calls.filter(c => c.path === '/api/v1/candles').length, 1);
+});
+
+test('candles go through the relay too, signed like everything else', async t => {
+  const local = make({ '/api/v1/candles': () => json(200, CANDLES) }).toss;
+  const { base } = await relayUp(t, local);
+  const remote = createRemoteToss({ base, token: TOKEN });
+  const r = await remote.candles({ symbol: '005930', interval: '1d', count: 3 });
+  assert.deepEqual(r.candles.map(c => c.c), [70200, 71600, 72000]);
+  await assert.rejects(remote.candles({ symbol: '../x' }), TossError);
+});
+
+import { createAssetLog } from '../server/assetlog.mjs';
+import { readFile as readFileFs } from 'node:fs/promises';
+test('routes: account records one point for the asset chart, history returns dates and totals only, candles needs x-jarvis and refuses a bad symbol', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'tosshist-'));
+  const file = join(home, 'asset-log.json');
+  const assetLog = createAssetLog({ file });
+  const { toss } = make({ '/api/v1/candles': () => json(200, CANDLES) });
+  const server = createServer();
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  server.on('request', createApp({ port, env: { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') }, toss, assetLog, fetchFn: async () => { throw new Error('offline'); } }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const H = { 'x-jarvis': '1' };
+  const get = (p, h = H) => fetch(`http://127.0.0.1:${port}${p}`, { headers: h });
+  assert.equal((await get('/api/toss/history', {})).status, 403);
+  assert.deepEqual((await (await get('/api/toss/history')).json()).points, []);
+  assert.equal((await get('/api/toss/account')).status, 200);
+  const hist = await (await get('/api/toss/history')).text();
+  const h = JSON.parse(hist);
+  assert.equal(h.points.length, 1); assert.ok(h.points[0].v > 0);
+  assert.deepEqual(Object.keys(h.points[0]).sort(), ['c', 'd', 'v']);
+  assert.ok(!hist.includes(ACCOUNT_NO) && !hist.includes('005930') && !hist.includes(SECRET));
+  assert.equal(JSON.parse(await readFileFs(file, 'utf8')).length, 1);
+  assert.equal((await get('/api/toss/candles?symbol=005930', {})).status, 403);
+  const c = await (await get('/api/toss/candles?symbol=005930&interval=1d&count=3')).json();
+  assert.equal(c.ok, true); assert.deepEqual(c.candles.map(x => x.c), [70200, 71600, 72000]);
+  const bad = await (await get('/api/toss/candles?symbol=..%2Fx')).json();
+  assert.notEqual(bad.ok, true);
+  const none = await (await get('/api/toss/candles')).json();
+  assert.notEqual(none.ok, true);
+});
+
+test('candles: bad timestamps, duplicate times and rows whose open or close lie outside low..high are dropped; the symbol is upper-cased; a refusal says what it is about', async () => {
+  const rows = { result: { candles: [candle(25, 2, 1.5, 1, 1.2), { timestamp: '2026-03-25T::::::', openPrice: '1', highPrice: '2', lowPrice: '1', closePrice: '1', volume: '1', currency: 'KRW' }, candle(24, 5, 6, 4, 5), candle(24, 5, 6, 4, 5.5), candle(23, 5, 6, 4, 7)] } };
+  const { toss, srv } = make({ '/api/v1/candles': () => json(200, rows) });
+  const r = await toss.candles({ symbol: 'aapl', interval: '1d', count: 5 });
+  assert.deepEqual(r.candles.map(c => c.t.slice(8, 10)), ['24']); // 25: open above high; ::::::: invalid; 24 twice -> one; 23: close above high
+  assert.equal(srv.calls.find(c => c.path === '/api/v1/candles').query.symbol, 'AAPL');
+  const refused = make({ '/api/v1/candles': () => json(400, { error: { code: 'invalid-request' } }) });
+  await assert.rejects(refused.toss.candles({ symbol: '005930', interval: '1m' }), e => e instanceof TossError && /봉을 받지 못했습니다/.test(e.message));
+  const ip = make({ '/api/v1/candles': () => json(403, { error: { code: 'ip-not-allowed' } }) });
+  await assert.rejects(ip.toss.candles({ symbol: '005930' }), e => e.kind === 'ip'); // a key or IP problem keeps its own message
+});
+
+test('candles: the memo keeps at most 40 asks, also when one is still on its way', async () => {
+  const { toss, srv } = make({ '/api/v1/candles': () => json(200, CANDLES) });
+  for (let i = 0; i < 45; i++) await toss.candles({ symbol: `S${String(i).padStart(3, '0')}`, interval: '1d', count: 3 });
+  const before = srv.calls.filter(c => c.path === '/api/v1/candles').length;
+  await toss.candles({ symbol: 'S044', interval: '1d', count: 3 }); // recent: shared
+  assert.equal(srv.calls.filter(c => c.path === '/api/v1/candles').length, before);
+  await toss.candles({ symbol: 'S000', interval: '1d', count: 3 }); // the oldest was dropped: asked again
+  assert.equal(srv.calls.filter(c => c.path === '/api/v1/candles').length, before + 1);
+});
+
+test('routes: the account answer carries the dollar-won rate, history is empty without a key and clearable, count is read strictly', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'tosshist2-'));
+  const file = join(home, 'asset-log.json');
+  const assetLog = createAssetLog({ file });
+  let keyed = true;
+  const { toss, srv } = make({ '/api/v1/candles': () => json(200, CANDLES) });
+  const gated = Object.create(toss); gated.status = async () => ({ hasKey: keyed });
+  const server = createServer();
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  server.on('request', createApp({ port, env: { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') }, toss: gated, assetLog, fetchFn: async () => { throw new Error('offline'); } }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const H = { 'x-jarvis': '1' };
+  const get = p => fetch(`http://127.0.0.1:${port}${p}`, { headers: H });
+  const acct = await (await get('/api/toss/account')).json();
+  assert.equal(acct.fx, 1380.5);
+  const v = (await (await get('/api/toss/history')).json()).points[0].v;
+  assert.equal(v, 7_200_000 + 1785 * 1380.5); // Toss's krw total is domestic only; the dollar part is added at the rate
+  keyed = false;
+  assert.deepEqual((await (await get('/api/toss/history')).json()).points, []); // a deleted key does not bring the chart back
+  keyed = true;
+  assert.equal((await (await get('/api/toss/history')).json()).points.length, 1);
+  const clear = (h = H, origin) => fetch(`http://127.0.0.1:${port}/api/toss/history-clear`, { method: 'POST', headers: { ...h, ...(origin ? { origin } : {}) } });
+  assert.equal((await clear({})).status, 403);
+  assert.equal((await clear(H, 'http://evil.example')).status, 403);
+  assert.equal((await clear()).status, 200);
+  assert.deepEqual((await (await get('/api/toss/history')).json()).points, []);
+  for (const [q, want] of [['count=', '100'], ['count=0', '1'], ['count=-3', '100'], ['count=5.5', '100'], ['count=abc', '100'], ['count=7', '7'], ['', '100']]) {
+    await (await get(`/api/toss/candles?symbol=${q === 'count=7' ? 'X7' : 'Q' + want + q.length}&interval=1d&${q}`)).json();
+    assert.equal(srv.calls.filter(c => c.path === '/api/v1/candles').at(-1).query.count, want, q);
+  }
+});
+
+test('routes: a failing exchange rate never fails the account (fx is null), and "기록 지우기" has finished when it answers', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'tosshist3-'));
+  const file = join(home, 'asset-log.json');
+  const assetLog = createAssetLog({ file });
+  const boom = () => json(500, { error: { code: 'x' } });
+  const { toss } = make({ '/api/v1/exchange-rate': boom, '/api/v1/market-calendar/KR': boom, '/api/v1/market-calendar/US': boom });
+  const server = createServer();
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  server.on('request', createApp({ port, env: { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') }, toss, assetLog, fetchFn: async () => { throw new Error('offline'); } }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const H = { 'x-jarvis': '1' };
+  const acct = await (await fetch(`http://127.0.0.1:${port}/api/toss/account`, { headers: H })).json();
+  assert.equal(acct.ok, true); assert.equal(acct.fx, null); assert.equal(acct.items.length, 2);
+  // the fixture holds overseas stock and there is no rate: no half total is logged
+  assert.deepEqual((await (await fetch(`http://127.0.0.1:${port}/api/toss/history`, { headers: H })).json()).points, []);
+  await assetLog.record({ totals: { value: { krw: 5_000_000, usd: null }, cost: { krw: 4_000_000, usd: null } } });
+  await assetLog.flush();
+  assert.equal(JSON.parse(await readFileFs(file, 'utf8')).length, 1);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/toss/history-clear`, { method: 'POST', headers: H })).status, 200);
+  await assert.rejects(readFileFs(file, 'utf8'), { code: 'ENOENT' }); // gone by the time the answer arrived
+});

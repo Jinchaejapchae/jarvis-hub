@@ -22,16 +22,16 @@ export const KEYCHAIN_SECRET = 'jarvis-toss-secret';
 export const READ_PATHS = new Set([
   '/api/v1/accounts', '/api/v1/holdings', '/api/v1/buying-power', '/api/v1/orders', '/api/v1/stocks', '/api/v1/prices',
   '/api/v1/exchange-rate', '/api/v1/market-calendar/KR', '/api/v1/market-calendar/US',
-  '/api/v1/rankings/investor-trading', '/api/v1/sectors/rankings', '/api/v1/market-indicators/prices',
+  '/api/v1/rankings/investor-trading', '/api/v1/sectors/rankings', '/api/v1/market-indicators/prices', '/api/v1/candles',
 ]);
 // Rate-limit group of each path and the pause kept between calls of a group (overview.md table: ACCOUNT 1/s, ASSET 5/s, STOCK 5/s,
-// MARKET_INFO 3/s, MARKET_DATA 15/s, RANKING 5/s, MARKET_INDICATOR 10/s, SECTOR_RANKING 5/s, ORDER_HISTORY 5/s, ORDER_INFO 6/s (3/s at the open), AUTH 5/s).
+// MARKET_INFO 3/s, MARKET_DATA 15/s, RANKING 5/s, MARKET_INDICATOR 10/s, SECTOR_RANKING 5/s, MARKET_DATA_CHART 20/s, ORDER_HISTORY 5/s, ORDER_INFO 6/s (3/s at the open), AUTH 5/s).
 const GROUP = {
   '/api/v1/accounts': 'ACCOUNT', '/api/v1/holdings': 'ASSET', '/api/v1/buying-power': 'ORDER_INFO', '/api/v1/orders': 'ORDER_HISTORY', '/api/v1/stocks': 'STOCK', '/api/v1/prices': 'MARKET_DATA',
   '/api/v1/exchange-rate': 'MARKET_INFO', '/api/v1/market-calendar/KR': 'MARKET_INFO', '/api/v1/market-calendar/US': 'MARKET_INFO',
-  '/api/v1/rankings/investor-trading': 'RANKING', '/api/v1/sectors/rankings': 'SECTOR_RANKING', '/api/v1/market-indicators/prices': 'MARKET_INDICATOR',
+  '/api/v1/rankings/investor-trading': 'RANKING', '/api/v1/sectors/rankings': 'SECTOR_RANKING', '/api/v1/market-indicators/prices': 'MARKET_INDICATOR', '/api/v1/candles': 'MARKET_DATA_CHART',
 };
-const GAP_MS = { AUTH: 250, ACCOUNT: 1100, ASSET: 250, STOCK: 250, MARKET_INFO: 400, MARKET_DATA: 80, RANKING: 250, MARKET_INDICATOR: 120, SECTOR_RANKING: 250, ORDER_HISTORY: 250, ORDER_INFO: 400, OTHER: 400 };
+const GAP_MS = { AUTH: 250, ACCOUNT: 1100, ASSET: 250, STOCK: 250, MARKET_INFO: 400, MARKET_DATA: 80, RANKING: 250, MARKET_INDICATOR: 120, SECTOR_RANKING: 250, MARKET_DATA_CHART: 80, ORDER_HISTORY: 250, ORDER_INFO: 400, OTHER: 400 };
 const FATAL = new Set(['nokey', 'creds', 'ip', 'revoked', 'auth', 'network', 'blocked', 'forbidden']); // a failure of the whole key or connection, not of one part
 
 const MAX_BODY = 2_000_000;
@@ -116,7 +116,7 @@ const num = v => { if (typeof v === 'number') return Number.isFinite(v) ? v : nu
 const seqOf = v => { const n = num(v); return Number.isInteger(n) && n >= 0 ? n : null; };
 const str = (v, max = 60) => (typeof v === 'string' && v.length <= max && !/[\u0000-\u001f<>]/.test(v) ? v : null);
 const sym = v => (typeof v === 'string' && /^[A-Za-z0-9.\-]{1,20}$/.test(v) ? v : null);
-const time = v => (typeof v === 'string' && /^\d{4}-\d\d-\d\dT[0-9:.+\-Z]{5,40}$/.test(v) ? v : null);
+const time = v => (typeof v === 'string' && /^\d{4}-\d\d-\d\dT[0-9:.+\-Z]{5,40}$/.test(v) && Number.isFinite(Date.parse(v)) ? v : null);
 const cur = v => (v === 'KRW' || v === 'USD' ? v : null);
 const side = v => (v === 'BUY' || v === 'SELL' ? v : null);
 const pair = o => ({ krw: num(o?.krw), usd: num(o?.usd) });
@@ -135,6 +135,7 @@ function memo(now) {
   };
   run.clear = () => m.clear(); // pending ones too: when they finish they see they are no longer in the map and are not kept
   run.forget = key => { const e = m.get(key); if (e && !e.pending) m.delete(key); };
+  run.drop = key => { m.delete(key); }; // also one still on its way: its answer reaches its caller but is not kept
   return run;
 }
 
@@ -316,6 +317,27 @@ export function createToss({ keyFile = null, creds = () => keychainCreds(process
     });
   }
 
+
+  // ---------------------------------------------------------------- candles (OHLCV) for the chart; spec: GET /api/v1/candles, newest first, at most 200 per call
+  /** { currency, candles: [{ t, o, h, l, c, v }] } oldest first. `interval` is '1d' or '1m'. Market data only: nothing of the account. */
+  const candleKeys = new Set();
+  function candles({ symbol, interval = '1d', count = 100 } = {}) {
+    const code = sym(symbol)?.toUpperCase() ?? null, iv = interval === '1m' ? '1m' : interval === '1d' ? '1d' : null;
+    if (!code || !iv) return Promise.reject(new TossError('other', '종목 코드나 봉 단위가 올바르지 않습니다'));
+    const n = Number.isInteger(count) ? Math.min(200, Math.max(1, count)) : 100;
+    const key = `candles:${code}:${iv}:${n}`;
+    candleKeys.delete(key); candleKeys.add(key);
+    while (candleKeys.size > 40) { const old = candleKeys.values().next().value; candleKeys.delete(old); cache.drop(old); } // the memo does not grow with every symbol ever looked at
+    return cache(key, iv === '1d' ? 300_000 : 30_000, async () => {
+      const res = await get('/api/v1/candles', { query: { symbol: code, interval: iv, count: n } }).catch(e => { throw e instanceof TossError && e.kind === 'other' ? new TossError('other', '이 종목의 봉을 받지 못했습니다 (종목 코드를 확인하세요. 1분봉은 일부 종목에서 지원되지 않을 수 있습니다)') : e; });
+      const seen = new Set();
+      const rows = (Array.isArray(res?.candles) ? res.candles : []).slice(0, 200).map(r => ({ t: time(r?.timestamp), o: num(r?.openPrice), h: num(r?.highPrice), l: num(r?.lowPrice), c: num(r?.closePrice), v: num(r?.volume) }))
+        .filter(r => r.t && [r.o, r.h, r.l, r.c].every(x => x !== null && x > 0) && r.h >= r.l && r.o <= r.h && r.o >= r.l && r.c <= r.h && r.c >= r.l && !seen.has(Date.parse(r.t)) && seen.add(Date.parse(r.t)));
+      rows.sort((a, b) => Date.parse(a.t) - Date.parse(b.t)); // the spec lists the newest first; the chart wants the oldest first
+      return { symbol: code, interval: iv, currency: cur(res?.candles?.[0]?.currency), candles: rows };
+    });
+  }
+
   // ---------------------------------------------------------------- market hours and the exchange rate
   const windowsOf = d => {
     const out = [];
@@ -484,7 +506,7 @@ export function createToss({ keyFile = null, creds = () => keychainCreds(process
     lock() { epoch++; stopLive(); token = null; issuing = null; cache.clear(); live.events = []; },
     status: async () => { const c = await creds().catch(() => null); return { hasKey: !!c }; },
     _get: get, // for tests: the allow-list guard
-    account, flow, market, liveView, stopLive,
+    account, flow, market, candles, liveView, stopLive,
     _live: live, // for tests
   };
 }

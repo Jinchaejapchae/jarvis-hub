@@ -5,7 +5,7 @@
 //  * Every request must be signed with the relay token (HMAC over method, path, time, a one-time nonce and the body), and every answer is
 //    signed back: the hub only sends the Toss key to something that proves it knows the token, and nobody else can use the relay.
 //    A request with an Origin header (a web page) is refused as well.
-//  * It offers exactly what the hub offers (account, flow, market, live, key, forget, lock). All of it is read-only: toss.mjs has no order path.
+//  * It offers exactly what the hub offers (account, flow, market, candles, live, key, forget, lock). All of it is read-only: toss.mjs has no order path.
 //  * It copies nothing but toss.mjs and this file: `scp server/toss.mjs server/toss-relay.mjs <server>:~/toss-relay/`.
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
@@ -53,6 +53,7 @@ export function createRelay({ toss, token, now = () => Date.now() }) {
       if (typeof n !== 'string' || !/^[0-9a-f]{16,64}$/.test(n) || !Number.isFinite(ts) || Math.abs(now() - ts) > MAX_SKEW_MS || seen.has(n)) return send(res, 403, { error: 'forbidden' });
       const get = { '/status': () => toss.status(), '/account': () => toss.account(), '/flow': () => toss.flow(), '/market': () => toss.market() };
       const post = {
+        '/candles': b => toss.candles({ symbol: b.symbol, interval: b.interval, count: b.count }),
         '/live': b => toss.liveView({ kr: b.kr, us: b.us, book: b.book, seq: b.seq }),
         '/key': async b => { if (typeof b.id !== 'string' || typeof b.secret !== 'string') return null; await toss.connect(b.id.trim(), b.secret.trim()); return {}; },
         '/forget': async () => { await toss.forget(); return {}; },
