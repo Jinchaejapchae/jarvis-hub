@@ -40,7 +40,7 @@ $('toss-keyform').addEventListener('submit', async e => {
     const r = await fetch('/api/toss/key', { method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis': '1' }, body: JSON.stringify({ id, secret }), signal: timeout(30000) });
     const d = await r.json().catch(() => ({}));
     if (r.ok && d.ok === true) {
-      msg.textContent = ''; tossGen++; tossHas = true; tossGone = false; showKeyForm(false);
+      msg.textContent = ''; tossGen++; btSeq++; $('tbt-run').disabled = false; $('tbt-meta').textContent = ''; tossHas = true; tossGone = false; showKeyForm(false);
       refreshTossAccount().then(refreshTossLive); refreshTossFlow(); refreshTossInsight();
     } else msg.textContent = typeof d.error === 'string' ? d.error : '연결하지 못했습니다';
   } catch { msg.textContent = '서버에 연결하지 못했습니다. 허브가 켜져 있는지 확인하세요'; }
@@ -52,7 +52,7 @@ $('toss-forget').addEventListener('click', async () => {
   let d = {}, ok = false;
   try { const r = await fetch('/api/toss/forget', { method: 'POST', headers: { 'x-jarvis': '1' }, signal: timeout(30000) }); d = await r.json().catch(() => ({})); ok = r.ok && d.ok === true; } catch { /* shown below */ }
   if (!ok) { msg.textContent = typeof d.error === 'string' ? d.error : '삭제하지 못했습니다. 허브가 켜져 있는지, 로그인(OTP)이 풀리지 않았는지 확인하세요'; return; } // the key is still saved: the page keeps saying so
-  msg.textContent = ''; tossGen++; tossAcct = null; tossLive = null; tossIns = null; tossHas = false; histAt = 0; histPts = null; lastChartKey = ''; candleSeq++; candleSym = null; clear($('tasset-body')); clear($('tcandle-body')); clear($('toss-charts')); clear($('tcandle-sym')); $('tasset-meta').textContent = ''; $('tcandle-meta').textContent = ''; $('tcandle-input').value = '';
+  msg.textContent = ''; tossGen++; tossAcct = null; tossLive = null; tossIns = null; tossHas = false; histAt = 0; histPts = null; lastChartKey = ''; candleSeq++; candleSym = null; clear($('tasset-body')); clear($('tcandle-body')); clear($('toss-charts')); clear($('tcandle-sym')); btSeq++; clear($('tbt-body')); $('tbt-meta').textContent = ''; $('tbt-run').disabled = false; $('tasset-meta').textContent = ''; $('tcandle-meta').textContent = ''; $('tcandle-input').value = '';
   tossOff('toss', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tflow', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tins', { hasKey: false }, '토스증권 키가 없습니다');
 });
 
@@ -335,3 +335,29 @@ for (const b of document.querySelectorAll('#tcandle-units button')) b.addEventLi
   refreshTossCandles();
 });
 setInterval(() => { if (!document.hidden && view === 'toss' && tossHas) refreshTossCandles(); }, 60_000);
+
+// 이동평균 백테스트: a read-only calculation on Toss's daily bars (nothing is ordered)
+let btSeq = 0;
+const btInt = (id, lo, hi, d) => { const v = $(id).value.trim(); const n = Number(v); return v !== '' && Number.isInteger(n) && n >= lo && n <= hi ? n : d === null ? null : d; };
+async function runBacktest() {
+  const sym = candleSym; const box = $('tbt-body'), meta = $('tbt-meta');
+  if (!sym || !SYM_OK.test(sym)) { clear(box); box.append(el('div', 'empty', '위 종목 차트에서 종목을 먼저 고르세요')); return; }
+  const s = btInt('tbt-short', 1, 399, null), l = btInt('tbt-long', 2, 400, null), c = btInt('tbt-cost', 0, 1000, null);
+  if (s === null || l === null || c === null || s >= l) { clear(box); box.append(el('div', 'empty', '단기는 장기보다 작은 정수(1~399), 장기는 2~400, 비용은 0~1000bp로 넣어 주세요')); return; }
+  const my = ++btSeq, g = tossGen; $('tbt-run').disabled = true; meta.textContent = '계산 중…';
+  const d = await tossGet(`backtest?symbol=${encodeURIComponent(sym)}&short=${s}&long=${l}&costBp=${c}`);
+  if (my !== btSeq || g !== tossGen) return;
+  $('tbt-run').disabled = false; clear(box); meta.textContent = '';
+  if (!d || d.ok !== true) { box.append(el('div', 'empty', typeof d?.error === 'string' ? d.error : '백테스트를 계산하지 못했습니다')); return; }
+  const P = x => (fin(x) ? pct(x * 100) : '—');
+  const tb = el('table', 'tbt'); const head = el('tr'); for (const h of ['', '총수익률', '연환산', '최대낙폭']) head.append(el('th', '', h)); tb.append(head);
+  for (const [name, k] of [['이동평균 전략', 'strategy'], ['그냥 보유', 'hold']]) { const r = el('tr'); r.append(el('th', '', name)); for (const f of ['total', 'annual', 'maxDrawdown']) r.append(el('td', 'amt', P(d[k][f]))); tb.append(r); }
+  box.append(tb);
+  box.append(el('p', 'hint', `${sym} · ${d.from} ~ ${d.to} · 일봉 ${d.bars}개 · 단기 ${d.short} / 장기 ${d.long} · 비용 ${d.costBp}bp`));
+  box.append(el('p', '', `거래 ${d.trades}회${d.open ? ' (마지막 1건은 아직 보유 중)' : ''} · 승률 ${d.winRate === null ? '—' : `${Math.round(d.winRate * 100)}%`}`));
+  const pts = k => d.curve.map(p => ({ d: p.d, v: p[k] }));
+  box.append(el('div', 'hint', '이동평균 전략 (시작=1)'), Charts.lineChart(pts('s'), { label: '전략 누적', fmt: n => `${n.toFixed(2)}배` }), el('div', 'hint', '그냥 보유 (시작=1)'), Charts.lineChart(pts('h'), { label: '보유 누적', fmt: n => `${n.toFixed(2)}배` }));
+  if (d.partial) box.append(el('p', 'hint', '토스에서 일부 기록만 받았습니다(시간 초과 또는 일부 쪽 실패). 기간이 짧아졌을 수 있으니 잠시 뒤 다시 실행하세요'));
+  if (d.bars < 250) box.append(el('p', 'hint', `받은 일봉이 ${d.bars}개뿐이라(약 ${(d.bars / 250).toFixed(1)}년) 결과를 믿기 어렵습니다`));
+}
+$('tbt-run').addEventListener('click', runBacktest);

@@ -1176,3 +1176,44 @@ test('routes: a failing exchange rate never fails the account (fx is null), and 
   assert.equal((await fetch(`http://127.0.0.1:${port}/api/toss/history-clear`, { method: 'POST', headers: H })).status, 200);
   await assert.rejects(readFileFs(file, 'utf8'), { code: 'ENOENT' }); // gone by the time the answer arrived
 });
+
+// ---- moving-average backtest on the daily bars (read-only; nothing of the account)
+const dayBars = n => ({ result: { candles: Array.from({ length: n }, (_, k) => { const i = n - 1 - k, d = new Date(Date.UTC(2025, 0, 1) + i * 86_400_000).toISOString().slice(0, 10), c = 100 + Math.round(Math.sin(i / 6) * 15 + i * 0.1); return { timestamp: `${d}T00:00:00+09:00`, openPrice: String(c), highPrice: String(c + 1), lowPrice: String(c - 1), closePrice: String(c), volume: '1000', currency: 'KRW' }; }), nextBefore: null } });
+
+test('backtest route: needs x-jarvis, runs on the daily bars, returns only numbers and dates, and says why in plain words when the setting or data is bad', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'tossbt-'));
+  const { toss, srv } = make({ '/api/v1/candles': () => json(200, dayBars(120)) });
+  const server = createServer();
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  server.on('request', createApp({ port, env: { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') }, toss, fetchFn: async () => { throw new Error('offline'); } }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const H = { 'x-jarvis': '1' };
+  const get = (p, h = H) => fetch(`http://127.0.0.1:${port}${p}`, { headers: h });
+  assert.equal((await get('/api/toss/backtest?symbol=005930', {})).status, 403);
+  const text = await (await get('/api/toss/backtest?symbol=005930&short=5&long=20&costBp=10')).text(), r = JSON.parse(text);
+  assert.equal(r.ok, true); assert.equal(r.symbol, '005930'); assert.equal(r.bars, 120); assert.equal(r.short, 5); assert.equal(r.long, 20); assert.equal(r.costBp, 10);
+  assert.ok(Number.isFinite(r.strategy.total) && Number.isFinite(r.hold.annual) && r.curve.length > 10);
+  assert.ok(!text.includes(ACCOUNT_NO) && !text.includes(SECRET));
+  const calls = srv.calls.filter(c => c.path === '/api/v1/candles'); assert.ok(calls.length >= 1 && calls.every(c => c.method === 'GET'));
+  assert.equal(srv.calls.filter(c => c.method !== 'GET' && !/token/.test(c.path)).length, 0); // nothing but reads
+  const before = srv.calls.filter(c => c.path === '/api/v1/candles').length;
+  for (const q of ['short=60&long=20', 'short=x', 'costBp=-5', 'costBp=99999', 'long=500']) { const b = await (await get(`/api/toss/backtest?symbol=005930&${q}`)).json(); assert.equal(b.ok, false, q); assert.equal(typeof b.error, 'string'); }
+  assert.equal(srv.calls.filter(c => c.path === '/api/v1/candles').length, before); // a bad setting never reaches Toss
+  assert.equal(r.partial, false);
+  const short = make({ '/api/v1/candles': () => json(200, dayBars(30)) }).toss; // default 20/60 needs 62 bars
+  server.removeAllListeners('request');
+  server.on('request', createApp({ port, env: { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') }, toss: short, fetchFn: async () => { throw new Error('offline'); } }));
+  const s = await (await get('/api/toss/backtest?symbol=005930')).json(); assert.equal(s.ok, false); assert.match(s.error, /너무 짧습니다 \(30개, 최소 62개\)/);
+  assert.notEqual((await (await get('/api/toss/backtest?symbol=..%2Fx')).json()).ok, true);
+  assert.notEqual((await (await get('/api/toss/backtest')).json()).ok, true);
+});
+
+test('dailyHistory goes through the relay too, and returns the bars oldest first', async t => {
+  const local = make({ '/api/v1/candles': () => json(200, dayBars(40)) }).toss;
+  const { base } = await relayUp(t, local);
+  const remote = createRemoteToss({ base, token: TOKEN });
+  const r = await remote.dailyHistory({ symbol: '005930' });
+  assert.equal(r.candles.length, 40); assert.ok(r.candles[0].t < r.candles.at(-1).t); assert.equal(r.currency, 'KRW');
+  await assert.rejects(remote.dailyHistory({ symbol: '../x' }), TossError);
+});

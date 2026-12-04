@@ -251,6 +251,19 @@
       <p class="hint">토스증권 시세. 토스는 1분봉과 일봉만 주기 때문에 3~60분봉은 1분봉(최근 약 1,000분)을, 주·월봉은 일봉(최근 약 5년)을 합쳐서 만듭니다. 분봉은 장 시작(한국 09:00, 미국 09:30) 기준으로 묶습니다. 빨강 상승 · 파랑 하락. 참고용이며 투자 권유가 아닙니다.</p>
     </section>
 
+    <section class="card wide" aria-labelledby="t-tbt">
+      <h2 id="t-tbt">이동평균 백테스트 <span id="tbt-meta" class="hint"></span></h2>
+      <div class="chartbar">
+        <span class="hint">종목은 위 차트에서 고른 것</span>
+        <label>단기 <input id="tbt-short" type="number" min="1" max="399" step="1" value="20" size="4"></label>
+        <label>장기 <input id="tbt-long" type="number" min="2" max="400" step="1" value="60" size="4"></label>
+        <label>비용(bp) <input id="tbt-cost" type="number" min="0" max="1000" step="1" value="15" size="4"></label>
+        <button type="button" id="tbt-run">실행</button>
+      </div>
+      <div id="tbt-body"><div class="empty">설정을 고르고 실행을 누르세요</div></div>
+      <p class="hint">토스의 일봉(최대 약 4년)으로 계산합니다. 단기선이 장기선 위일 때 보유, 신호는 다음 날부터 적용, 매수·매도마다 비용을 뺍니다(비교용 "보유"도 처음 매수 비용을 냄). 종가 체결·세금·호가 단위는 무시합니다. <b>과거 계산일 뿐이고 주문은 나가지 않으며, 앞으로를 보장하지 않습니다.</b></p>
+    </section>
+
     <section class="card wide" aria-labelledby="t-tflow">
       <h2 id="t-tflow">토스증권 · 수급과 업종 <span id="tflow-meta" class="hint"></span></h2>
       <div id="tflow-off" class="empty" hidden></div>

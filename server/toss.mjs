@@ -412,6 +412,20 @@ export function createToss({ keyFile = null, creds = () => keychainCreds(process
     });
   }
 
+  /** Up to ~1,000 daily bars (Toss gives at most 1,200 days) for the moving-average backtest: market data only, oldest first. */
+  function dailyHistory({ symbol } = {}) {
+    const code = sym(symbol)?.toUpperCase() ?? null;
+    if (!code) return Promise.reject(new TossError('other', '종목 코드가 올바르지 않습니다'));
+    const key = `daily:${code}`;
+    candleKeys.delete(key); candleKeys.add(key);
+    while (candleKeys.size > 40) { const old = candleKeys.values().next().value; candleKeys.delete(old); cache.drop(old); }
+    return cache(key, 300_000, async () => {
+      const { rows, currency, partial } = await candlePages(code, '1d', 1000);
+      if (partial) cache.drop(key);
+      return { symbol: code, currency, candles: rows, partial: partial === true };
+    });
+  }
+
   // ---------------------------------------------------------------- market hours and the exchange rate
   const windowsOf = d => {
     const out = [];
@@ -580,7 +594,7 @@ export function createToss({ keyFile = null, creds = () => keychainCreds(process
     lock() { epoch++; stopLive(); token = null; issuing = null; cache.clear(); live.events = []; },
     status: async () => { const c = await creds().catch(() => null); return { hasKey: !!c }; },
     _get: get, // for tests: the allow-list guard
-    account, flow, market, candles, liveView, stopLive,
+    account, flow, market, candles, dailyHistory, liveView, stopLive,
     _live: live, // for tests
   };
 }

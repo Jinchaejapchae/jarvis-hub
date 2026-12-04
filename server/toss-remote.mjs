@@ -45,6 +45,7 @@ export function createRemoteToss({ base, token, fetchFn = fetch, now = () => Dat
     status: () => call('GET', '/status', null, 8_000),
     account: () => call('GET', '/account'), flow: () => call('GET', '/flow'), market: () => call('GET', '/market'),
     candles: args => call('POST', '/candles', { symbol: args?.symbol, interval: args?.interval, count: args?.count }),
+    dailyHistory: args => call('POST', '/daily', { symbol: args?.symbol }),
     liveView: args => call('POST', '/live', { kr: args?.kr ?? [], us: args?.us ?? [], book: args?.book ?? [], seq: args?.seq ?? null }, 8_000),
     // the key is sent only after a signed handshake: a stranger on the tunnel port never sees it
     connect: async (id, secret) => { await call('GET', '/status', null, 8_000); await call('POST', '/key', { id, secret }, 40_000); return { connected: true }; },
@@ -58,7 +59,7 @@ export function createRemoteToss({ base, token, fetchFn = fetch, now = () => Dat
  *  `relayAddress()` gives { url, token } from the settings. A saved but unusable address is an error, never a silent fall back to this computer. */
 export function createTossRouter({ local, relayAddress, fetchFn = fetch }) {
   let remote = null, remoteKey = null;
-  const broken = message => { const fail = () => Promise.reject(new TossError('network', message)); return { status: fail, account: fail, flow: fail, market: fail, candles: fail, liveView: fail, connect: fail, forget: fail, lock() {}, stopLive() {} }; };
+  const broken = message => { const fail = () => Promise.reject(new TossError('network', message)); return { status: fail, account: fail, flow: fail, market: fail, candles: fail, dailyHistory: fail, liveView: fail, connect: fail, forget: fail, lock() {}, stopLive() {} }; };
   /** { backend, remote } for the current settings; the old relay connection is told to stop when the address changes or is turned off. */
   async function resolve() {
     const cfg = (await relayAddress().catch(() => null)) ?? {};
@@ -72,7 +73,7 @@ export function createTossRouter({ local, relayAddress, fetchFn = fetch }) {
   }
   const pass = name => async (...a) => (await resolve()).backend[name](...a);
   return {
-    status: pass('status'), account: pass('account'), flow: pass('flow'), market: pass('market'), candles: pass('candles'), liveView: pass('liveView'),
+    status: pass('status'), account: pass('account'), flow: pass('flow'), market: pass('market'), candles: pass('candles'), dailyHistory: pass('dailyHistory'), liveView: pass('liveView'),
     connect: pass('connect'), forget: pass('forget'),
     // logout and shutdown reach the relay even when this hub process has not called it yet
     lock: () => { local.lock(); return resolve().then(r => r.remote?.lock()).catch(() => {}); },

@@ -152,6 +152,11 @@ body.tossmask .amt { filter: blur(7px); user-select: none; }
 .line-svg, .candle-svg { width: 100%; display: block; }
 .line-svg, .candle-svg { height: auto; }
 .line-axis { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 4px; flex-wrap: wrap; }
+.tbt { border-collapse: collapse; margin: 4px 0 8px; font-size: 0.95em; }
+.tbt th, .tbt td { padding: 4px 10px; border-bottom: 1px solid var(--line); text-align: right; }
+.tbt th:first-child { text-align: left; font-weight: 600; }
+#tbt-run { font: inherit; padding: 4px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); cursor: pointer; }
+#tbt-run:disabled { opacity: 0.5; cursor: wait; }
 .chartbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 .chartbar label { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 .chartbar select, .chartbar input { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); min-width: 0; max-width: 100%; }

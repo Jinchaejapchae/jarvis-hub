@@ -19,6 +19,7 @@ import { cleanStocks, createDart } from './dart.mjs';
 import { createMcp } from './mcp.mjs';
 import { createAssetLog } from './assetlog.mjs';
 import { boardVsToss, holdingsFlow } from './insight.mjs';
+import { backtest, checkSettings } from './backtest.mjs';
 import { createToss, isKrSymbol, tossFailure } from './toss.mjs';
 import { createTossRouter, relayUrl, validRelayToken } from './toss-remote.mjs';
 import { marketSnapshot } from './market.mjs';
@@ -358,6 +359,14 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
           if (part === 'flow') return json(res, 200, { available: true, ok: true, ...(await toss.flow()) });
           if (part === 'market') return json(res, 200, { available: true, ok: true, ...(await toss.market()) });
           if (part === 'candles') return json(res, 200, { available: true, ok: true, ...(await toss.candles({ symbol: url.searchParams.get('symbol') ?? '', interval: url.searchParams.get('interval') ?? '1d', count: /^\d{1,3}$/.test(url.searchParams.get('count') ?? '') ? Number(url.searchParams.get('count')) : 100 })) });
+          if (part === 'backtest') { // moving-average crossover on Toss's daily bars: past data only, nothing is ordered and nothing of the account is read
+            const num = (k, d) => { const v = url.searchParams.get(k); return v === null || v === '' ? d : /^\d{1,4}(\.\d{1,2})?$/.test(v) ? Number(v) : NaN; };
+            const settings = { short: num('short', 20), long: num('long', 60), costBp: num('costBp', 15) };
+            try { checkSettings(settings); } catch (e) { return json(res, 200, { available: true, ok: false, kind: 'other', error: e.message }); } // a bad setting costs no Toss call
+            const h = await toss.dailyHistory({ symbol: url.searchParams.get('symbol') ?? '' });
+            try { return json(res, 200, { available: true, ok: true, symbol: h.symbol, currency: h.currency, partial: h.partial === true, ...backtest(h.candles.map(c => ({ t: c.t, c: c.c })), settings) }); }
+            catch (e) { return json(res, 200, { available: true, ok: false, kind: 'other', error: e.message }); } // a bad setting or too little history: a plain sentence, not a crash
+          }
           if (part === 'insight') {
             // my Korean holdings and the Order-Flow-Board's lists against Toss's investor ranking. Only flow rows are returned: nothing of the holdings but which names matched.
             const cfg = await readConfig(cfgFile);
