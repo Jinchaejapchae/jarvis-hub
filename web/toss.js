@@ -111,7 +111,7 @@ async function refreshTossAccount() {
   try {
     const d = await tossGet('account');
     if (!d || g !== tossGen) return; // nothing new, or the key changed while it was on its way
-    if (d.ok !== true) { /* a key or IP problem is not fixed by asking every 20 s: the slow retry takes over */ tossHas = d.hasKey !== false && d.available !== false && !['creds', 'ip', 'blocked', 'forbidden', 'revoked', 'auth'].includes(d.kind); if (d.available === false) tossGone = true; tossAcct = null; tossOff('toss', d, '토스증권 정보를 받지 못했습니다'); return; }
+    if (d.ok !== true) { /* a key or IP problem is not fixed by asking every 20 s: the slow retry takes over */ tossHas = d.hasKey !== false && d.available !== false && !['creds', 'ip', 'blocked', 'forbidden', 'revoked', 'auth', 'relaytoken'].includes(d.kind); if (d.available === false) tossGone = true; tossAcct = null; tossOff('toss', d, '토스증권 정보를 받지 못했습니다'); return; }
     tossHas = true; tossAcct = d; showKeyForm(false); renderToss();
   } finally { if (acctBusy === g) acctBusy = -1; }
 }

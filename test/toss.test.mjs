@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
-import { READ_PATHS, TossError, createToss, isKrSymbol, keychainCreds, problemFor, tossFailure, saveKeychainCreds, deleteKeychainCreds } from '../server/toss.mjs';
+import { createHash, randomBytes } from 'node:crypto';
+import { READ_PATHS, TossError, createToss, isKrSymbol, keychainCreds, problemFor, tossFailure, saveKeychainCreds, deleteKeychainCreds, relayHash, relayMac, relayMacOk } from '../server/toss.mjs';
 import { TOOLS } from '../server/mcp.mjs';
+import { createRelay } from '../server/toss-relay.mjs';
+import { createRemoteToss, createTossRouter, relayUrl } from '../server/toss-remote.mjs';
 
 // ---- a fake Toss server built from the shapes in the official spec (openapi.tossinvest.com, v1.2.32)
 const ID = 'tsck_live_testclientid123', SECRET = 's_testsecret_abcdefghijklmnop';
@@ -792,4 +794,184 @@ test('forget while a DATA answer is on its way: the answer is discarded', async 
   await toss.forget();
   release();
   assert.ok((await pending) instanceof TossError);
+});
+
+// ---------------------------------------------------------------- the relay on a fixed-IP computer
+const TOKEN = 'ab'.repeat(32);
+async function relayUp(t, toss, { token = TOKEN, now } = {}) {
+  const server = createServer(); await new Promise(r => server.listen(0, '127.0.0.1', r)); const port = server.address().port;
+  server.on('request', createRelay({ toss, token, ...(now ? { now } : {}) }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return { port, base: `http://127.0.0.1:${port}` };
+}
+/** A hand-made signed request (the way the hub signs), with parts that tests can spoil. */
+async function signed(base, method, path, body, { token = TOKEN, nonce = randomBytes(16).toString('hex'), ts = Date.now(), headers = {}, sigOver } = {}) {
+  const raw = body ? JSON.stringify(body) : '';
+  const sig = sigOver ?? relayMac(token, method, path, ts, nonce, relayHash(raw));
+  const res = await fetch(`${base}${path}`, { method, headers: { 'x-relay-nonce': nonce, 'x-relay-ts': String(ts), 'x-relay-sig': sig, ...headers }, body: body ? raw : undefined });
+  return { res, text: await res.text(), nonce };
+}
+
+test('relay address: only this computer\'s own tunnel end is accepted', () => {
+  for (const ok of ['http://127.0.0.1:5291', 'http://localhost:5291/', ' http://127.0.0.1:1 ']) assert.ok(relayUrl(ok), ok);
+  for (const bad of ['https://127.0.0.1:5291', 'http://127.0.0.1', 'http://example.com:5291', 'http://127.0.0.1.evil.example:5291', 'http://user:pw@127.0.0.1:5291', 'http://127.0.0.1:5291/x', 'http://127.0.0.1:5291/?a=1', 'http://[::1]:5291', '', 'file:///etc/passwd', 'javascript:1']) assert.equal(relayUrl(bad), null, bad);
+  assert.throws(() => createRemoteToss({ base: 'http://example.com:1', token: TOKEN }));
+  assert.throws(() => createRelay({ toss: {}, token: 'short' }));
+});
+
+test('relay: unsigned, wrongly signed, replayed, stale, Origin, wrong-Host requests are refused; a signed one works and its answer is signed', async t => {
+  const { toss } = make();
+  const { port, base } = await relayUp(t, toss);
+  assert.equal((await fetch(`${base}/account`)).status, 403, 'no signature');
+  assert.equal((await signed(base, 'GET', '/account', null, { token: 'cd'.repeat(32) })).res.status, 403, 'wrong token');
+  assert.equal((await signed(base, 'GET', '/account', null, { sigOver: 'x' })).res.status, 403);
+  assert.equal((await signed(base, 'GET', '/account', null, { ts: Date.now() - 10 * 60_000 })).res.status, 403, 'stale');
+  assert.equal((await signed(base, 'GET', '/account', null, { headers: { origin: 'https://evil.example' } })).res.status, 403, 'a web page');
+  const ok = await signed(base, 'GET', '/account', null);
+  assert.equal(ok.res.status, 200);
+  assert.ok(relayMacOk(ok.res.headers.get('x-relay-sig'), relayMac(TOKEN, ok.nonce, 200, relayHash(ok.text))), 'the answer is signed');
+  assert.equal((await signed(base, 'GET', '/account', null, { nonce: ok.nonce })).res.status, 403, 'the same request cannot be played twice');
+  // a body that was changed after signing
+  const raw = JSON.stringify({ id: NEWID, secret: NEWSECRET }), nonce = randomBytes(16).toString('hex'), ts = Date.now();
+  const tampered = await fetch(`${base}/key`, { method: 'POST', headers: { 'x-relay-nonce': nonce, 'x-relay-ts': String(ts), 'x-relay-sig': relayMac(TOKEN, 'POST', '/key', ts, nonce, relayHash(raw)) }, body: JSON.stringify({ id: NEWID, secret: 'another_secret_xx' }) });
+  assert.equal(tampered.status, 403);
+  assert.equal((await signed(base, 'GET', '/orders', null)).res.status, 404);
+  const { request } = await import('node:http');
+  const wrongHost = await new Promise(r => { const n2 = randomBytes(16).toString('hex'), t2 = Date.now(); const q = request({ host: '127.0.0.1', port, path: '/account', headers: { host: 'evil.example', 'x-relay-nonce': n2, 'x-relay-ts': String(t2), 'x-relay-sig': relayMac(TOKEN, 'GET', '/account', t2, n2, relayHash('')) } }, res => { res.resume(); r(res.statusCode); }); q.end(); });
+  assert.equal(wrongHost, 403);
+  const big = await signed(base, 'POST', '/key', { id: 'x'.repeat(5000), secret: 'y' });
+  assert.equal(big.res.status, 413);
+});
+
+test('relay: the Mac end of the tunnel may use another port number', async t => {
+  const { toss } = make();
+  const { port } = await relayUp(t, toss);
+  const { request } = await import('node:http');
+  const n = randomBytes(16).toString('hex'), ts = Date.now();
+  const code = await new Promise(r => { const q = request({ host: '127.0.0.1', port, path: '/status', headers: { host: '127.0.0.1:6000', 'x-relay-nonce': n, 'x-relay-ts': String(ts), 'x-relay-sig': relayMac(TOKEN, 'GET', '/status', ts, n, relayHash('')) } }, res => { res.resume(); r(res.statusCode); }); q.end(); });
+  assert.equal(code, 200);
+});
+
+test('relay + remote: the hub gets the same answers as a local connection, errors keep their kind, and no key or account number appears', async t => {
+  const { toss, srv } = make();
+  const { base } = await relayUp(t, toss);
+  const remote = createRemoteToss({ base, token: TOKEN });
+  const a = await remote.account();
+  assert.equal(a.items[0].symbol, '005930');
+  assert.ok(!JSON.stringify(a).includes(ACCOUNT_NO));
+  assert.equal((await remote.flow()).investors.foreigner.buy[0].name, '삼성전자');
+  assert.ok((await remote.market()).fx);
+  assert.deepEqual(await remote.status(), { hasKey: true });
+  assert.ok(srv.calls.every(c => c.path === '/oauth2/token' || c.method === 'GET'));
+  const bad = make({ '/oauth2/token': () => json(403, { error: 'access_denied' }) });
+  const r2 = await relayUp(t, bad.toss);
+  await assert.rejects(createRemoteToss({ base: r2.base, token: TOKEN }).account(), e => e.kind === 'ip' && /허용/.test(e.message));
+});
+
+test('remote: a wrong token, no token, or a stranger on the port is not trusted - and the Toss key is never sent to it', async t => {
+  const { toss } = keyed();
+  const { base } = await relayUp(t, toss);
+  await assert.rejects(createRemoteToss({ base, token: 'cd'.repeat(32) }).account(), e => e.kind === 'relaytoken');
+  await assert.rejects(createRemoteToss({ base, token: '' }).account(), e => e.kind === 'relaytoken');
+  // a stranger that answers everything with {"ok":true} and records what it receives
+  const seen = [];
+  const rogue = createServer((req, res) => { let b = ''; req.on('data', c => { b += c; }); req.on('end', () => { seen.push(`${req.method} ${req.url} ${b}`); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true,"hasKey":true}'); }); });
+  await new Promise(r => rogue.listen(0, '127.0.0.1', r)); t.after(() => { rogue.closeAllConnections(); rogue.close(); });
+  const rb = `http://127.0.0.1:${rogue.address().port}`;
+  await assert.rejects(createRemoteToss({ base: rb, token: TOKEN }).connect(NEWID, NEWSECRET), e => e.kind === 'relaytoken');
+  assert.ok(seen.length >= 1 && seen.every(x => !x.includes(NEWSECRET) && !x.includes(NEWID)), `the rogue saw: ${seen.join(' | ')}`);
+});
+
+test('remote: with the tunnel down the message says so; strange or old-version answers are refused; redirects are never followed; the answer size is capped', async () => {
+  const down = createRemoteToss({ base: 'http://127.0.0.1:9', token: TOKEN, fetchFn: async () => { throw new Error('ECONNREFUSED'); } });
+  await assert.rejects(down.account(), e => e.kind === 'network' && /터널/.test(e.message));
+  await assert.rejects(down.status(), e => e.kind === 'network');
+  // a well-signed answer of the wrong shape / status (an older relay) must not count as success
+  const signedReply = (status, text) => async (url, init) => new Response(text, { status, headers: { 'x-relay-sig': relayMac(TOKEN, init.headers['x-relay-nonce'], status, relayHash(text)) } });
+  await assert.rejects(createRemoteToss({ base: 'http://127.0.0.1:9', token: TOKEN, fetchFn: signedReply(404, '{"error":"not found"}') }).account(), e => e.kind === 'network');
+  await assert.rejects(createRemoteToss({ base: 'http://127.0.0.1:9', token: TOKEN, fetchFn: signedReply(200, '<html>') }).account(), e => e.kind === 'network');
+  const evil = createRemoteToss({ base: 'http://127.0.0.1:9', token: TOKEN, fetchFn: signedReply(200, JSON.stringify({ ok: false, kind: 'Bad Kind!', error: 'x'.repeat(1000) })) });
+  await assert.rejects(evil.account(), e => e.kind === 'other' && e.message.length <= 300);
+  let opts; const spy = createRemoteToss({ base: 'http://127.0.0.1:9', token: TOKEN, fetchFn: async (u, init) => { opts = init; throw new Error('x'); } });
+  await spy.account().catch(() => {});
+  assert.equal(opts.redirect, 'error');
+  const huge = JSON.stringify({ ok: true, pad: 'x'.repeat(2_100_000) });
+  await assert.rejects(createRemoteToss({ base: 'http://127.0.0.1:9', token: TOKEN, fetchFn: signedReply(200, huge) }).account(), e => e.kind === 'relaytoken');
+});
+
+test('relay: the key typed on the hub page is checked and stored on the relay computer, and forgetting works through it', async t => {
+  const { toss, saved } = keyed();
+  const { base } = await relayUp(t, toss);
+  const remote = createRemoteToss({ base, token: TOKEN });
+  assert.deepEqual(await remote.status(), { hasKey: false });
+  await assert.rejects(remote.account(), e => e.kind === 'nokey');
+  await remote.connect(NEWID, NEWSECRET);
+  assert.deepEqual(saved, [{ id: NEWID, secret: NEWSECRET }]);
+  assert.deepEqual(await remote.status(), { hasKey: true });
+  await remote.forget();
+  assert.equal(saved.length, 0);
+});
+
+test('relay: lock and stop reach the toss object on the relay side', async t => {
+  const calls = [];
+  const spy = { status: async () => ({ hasKey: true }), lock: () => calls.push('lock'), stopLive: () => calls.push('stop') };
+  const { base } = await relayUp(t, spy);
+  const remote = createRemoteToss({ base, token: TOKEN });
+  await remote.lock(); await remote.stopLive();
+  assert.deepEqual(calls, ['lock', 'stop']);
+});
+
+test('router: this computer without an address, the relay with one; logout and shutdown reach the relay even before any call; switching off stops it', async t => {
+  const local = make(); const far = make();
+  const calls = [];
+  const spied = { ...far.toss, lock: () => { calls.push('lock'); return far.toss.lock(); }, stopLive: () => { calls.push('stop'); return far.toss.stopLive(); } };
+  const { base } = await relayUp(t, spied);
+  let cfg = {};
+  const router = createTossRouter({ local: local.toss, relayAddress: async () => cfg });
+  await router.account();
+  assert.ok(local.srv.calls.length > 0 && far.srv.calls.length === 0);
+  cfg = { url: base, token: TOKEN }; local.srv.calls.length = 0;
+  await router.lock(); // before any relay call from this hub process
+  assert.deepEqual(calls, ['lock']);
+  await router.stopLive();
+  assert.deepEqual(calls, ['lock', 'stop']);
+  await router.account();
+  assert.ok(far.srv.calls.length > 0 && local.srv.calls.length === 0, 'now the relay does the calling');
+  assert.equal(await router.usingRelay(), true);
+  cfg = {}; calls.length = 0;
+  await router.account(); await new Promise(r => setTimeout(r, 30));
+  assert.deepEqual(calls, ['stop'], 'turning the relay off tells it to close its Toss connection');
+});
+
+test('router: a saved but broken relay address is an error, never a quiet fall back to this computer (and its key form)', async () => {
+  const local = make();
+  const router = createTossRouter({ local: local.toss, relayAddress: async () => ({ url: 'http://example.com:80', token: TOKEN }) });
+  await assert.rejects(router.status(), e => e.kind === 'network' && /주소/.test(e.message));
+  await assert.rejects(router.connect(NEWID, NEWSECRET), TossError);
+  assert.equal(local.srv.calls.length, 0);
+});
+
+test('routes through the relay: live data and the key form reach the relay side, and the settings accept the address and token only in a safe form', async t => {
+  FakeWS.all = [];
+  const L = make({}, { WebSocketCtor: FakeWS, saveCreds: async () => true, deleteCreds: async () => true });
+  const { base } = await relayUp(t, L.toss);
+  const home = await mkdtemp(join(tmpdir(), 'tossroute-'));
+  const server = createServer(); await new Promise(r => server.listen(0, '127.0.0.1', r)); const port = server.address().port;
+  const { readFile, writeFile } = await import('node:fs/promises');
+  const cfgFile = join(home, 'cfg.json');
+  server.on('request', createApp({ port, env: { JARVIS_HOME: home, JARVIS_CONFIG: cfgFile, JARVIS_VAULT: join(home, 'none') }, toss: createTossRouter({ local: make().toss, relayAddress: async () => { try { const c = JSON.parse(await readFile(cfgFile, 'utf8')); return { url: c.tossRelay, token: c.tossRelayToken }; } catch { return {}; } } }), fetchFn: async () => { throw new Error('offline'); } }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const put = body => fetch(`http://127.0.0.1:${port}/api/config`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis': '1' }, body: JSON.stringify(body) });
+  assert.equal((await put({ tossRelay: 'http://example.com:5291' })).status, 400);
+  assert.equal((await put({ tossRelayToken: 'not-hex' })).status, 400);
+  assert.equal((await put({ tossRelay: base, tossRelayToken: TOKEN })).status, 200);
+  const live = await (await fetch(`http://127.0.0.1:${port}/api/toss/live`, { headers: { 'x-jarvis': '1' } })).json();
+  assert.equal(live.ok, true, JSON.stringify(live)); assert.equal(live.state, 'connecting');
+  assert.ok(!JSON.stringify(live).includes(TOKEN));
+  const key = await (await fetch(`http://127.0.0.1:${port}/api/toss/key`, { method: 'POST', headers: { 'x-jarvis': '1', 'content-type': 'application/json' }, body: JSON.stringify({ id: NEWID, secret: NEWSECRET }) })).json();
+  assert.equal(key.ok, true, JSON.stringify(key));
+  assert.equal((await put({ tossRelay: '끄기' })).status, 200);
+  const after = await readFile(cfgFile, 'utf8');
+  assert.ok(!after.includes('tossRelay') && !after.includes(TOKEN));
+  void writeFile; L.toss.stopLive();
 });

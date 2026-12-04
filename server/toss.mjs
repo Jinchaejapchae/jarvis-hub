@@ -8,6 +8,7 @@
 //  * Only fields the screen needs are passed on. Account numbers never leave this file. Nothing here is offered to the MCP server.
 //  * One token per key: a new token cancels the old one, so there is exactly one issuer (this object) and it never loops on a revoke.
 import { execFile, spawn } from 'node:child_process';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { dirname } from 'node:path';
@@ -489,6 +490,11 @@ export function createToss({ keyFile = null, creds = () => keychainCreds(process
 }
 
 /** What the page shows for a failure (never the server's own words). */
+// ---------------------------------------------------------------- hub <-> relay signatures (the hub and the relay prove to each other that they share the token)
+export const relayHash = text => createHash('sha256').update(text ?? '').digest('hex');
+export const relayMac = (token, ...parts) => createHmac('sha256', token).update(parts.join('\n')).digest('hex');
+export const relayMacOk = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
 export function tossFailure(e) {
   if (e instanceof TossError) return { ok: false, kind: e.kind, error: e.message, hasKey: e.kind !== 'nokey' };
   return { ok: false, kind: 'other', error: '토스증권 정보를 가져오지 못했습니다', hasKey: true };

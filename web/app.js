@@ -160,7 +160,10 @@ $('cfg-form').addEventListener('submit', async e => {
   if ($('cfg-vault').value.trim()) body.vaultDir = $('cfg-vault').value;
   if ($('cfg-board').value.trim()) body.boardUrl = $('cfg-board').value;
   if ($('cfg-myinvest').value.trim()) body.myinvestUrl = $('cfg-myinvest').value;
+  if ($('cfg-tossrelay').value.trim()) body.tossRelay = $('cfg-tossrelay').value;
+  if ($('cfg-tossrelaytoken').value.trim()) body.tossRelayToken = $('cfg-tossrelaytoken').value;
   const r = await post('/api/config', body);
+  $('cfg-tossrelaytoken').value = ''; // the token is not kept on the page
   $('cfg-msg').textContent = r.ok ? '저장했습니다' : r.body.error ?? '저장하지 못했습니다';
   if (r.ok) {
     if (body.myinvestUrl) $('myinvestframe').removeAttribute('src');

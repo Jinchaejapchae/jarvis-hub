@@ -18,6 +18,7 @@ import { createDuo, fileUsage } from './duo.mjs';
 import { cleanStocks, createDart } from './dart.mjs';
 import { createMcp } from './mcp.mjs';
 import { createToss, isKrSymbol, tossFailure } from './toss.mjs';
+import { createTossRouter, relayUrl, validRelayToken } from './toss-remote.mjs';
 import { marketSnapshot } from './market.mjs';
 import { buildOtpAuthUri, generateTotpSecret, verifyTotp } from './totp.mjs';
 import { appendMemo, findVault, gitState, isVault, nextSteps, recentDaily } from './vault.mjs';
@@ -350,7 +351,7 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
             const held = acct.items.map(i => ({ s: i.symbol, kr: i.market ? i.market === 'KR' : isKrSymbol(i.symbol) }));
             const kr = [...new Set([...held.filter(h => h.kr).map(h => h.s), ...cleanStocks(cfg.watchKr ?? [])])];
             const us = held.filter(h => !h.kr).map(h => h.s);
-            return json(res, 200, { available: true, ok: true, now: now(), ...toss.liveView({ kr, us, book: kr.slice(0, 10), seq: acct.accountSeq }) });
+            return json(res, 200, { available: true, ok: true, now: now(), ...(await toss.liveView({ kr, us, book: kr.slice(0, 10), seq: acct.accountSeq })) });
           }
         } catch (e) { return json(res, 200, { available: true, ...tossFailure(e) }); }
         return json(res, 404, { error: '없는 주소입니다' });
@@ -384,6 +385,18 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
             const cleanMi = safeMyInvestUrl(body.myinvestUrl, null);
             if (cleanMi === null) return { status: 400, error: 'MyInvest 주소는 http:// 또는 https:// 형식이어야 하고, 허브 자신의 포트일 수 없습니다' };
             cfg.myinvestUrl = cleanMi;
+          }
+          if (typeof body.tossRelay === 'string' && body.tossRelay.trim()) {
+            if (body.tossRelay.trim() === '끄기') { delete cfg.tossRelay; delete cfg.tossRelayToken; }
+            else {
+              const clean = relayUrl(body.tossRelay);
+              if (clean === null) return { status: 400, error: '토스 중계 주소는 http://127.0.0.1:포트 형식이어야 합니다 (SSH 터널의 끝). 끄려면 "끄기"라고 쓰세요' };
+              cfg.tossRelay = clean;
+            }
+          }
+          if (typeof body.tossRelayToken === 'string' && body.tossRelayToken.trim()) {
+            if (!validRelayToken(body.tossRelayToken)) return { status: 400, error: '토스 중계 토큰은 서버에서 받은 16진수 글자(32자 이상)여야 합니다' };
+            cfg.tossRelayToken = body.tossRelayToken.trim();
           }
           let watchKr;
           if (Array.isArray(body.watchKr)) { watchKr = cleanStocks(body.watchKr); cfg.watchKr = watchKr; }
@@ -493,7 +506,9 @@ if (isMain) {
   const usage = new UsageIndex({ dir: claudeDir() });
   const duo = createDuo({ usage: fileUsage(join(sup, 'duo-usage.json')), cap: cfg.duoDailyCap, claudeModel: cfg.duoClaudeModel || 'sonnet', geminiModel: cfg.duoGeminiModel || 'gemini-flash-latest' });
   const dart = createDart({ corpFile: join(sup, 'dart-corp.json'), stocks: async () => (await readConfig(cfgFile)).watchKr });
-  const toss = createToss({ keyFile: join(sup, 'toss-key.json'), accountSeq: async () => { const n = (await readConfig(cfgFile)).tossAccountSeq; return Number.isInteger(n) && n > 0 ? n : null; } });
+  const tossLocal = createToss({ keyFile: join(sup, 'toss-key.json'), accountSeq: async () => { const n = (await readConfig(cfgFile)).tossAccountSeq; return Number.isInteger(n) && n > 0 ? n : null; } });
+  // with a relay address in the settings, Toss is called from the relay (a computer with a fixed IP) instead of from this one
+  const toss = createTossRouter({ local: tossLocal, relayAddress: async () => { const c = await readConfig(cfgFile); return { url: c.tossRelay, token: c.tossRelayToken }; } });
   let server;
   const onRestart = async () => {
     if (closing) return;
@@ -527,7 +542,7 @@ if (isMain) {
     if (closing) return;
     closing = true;
     setTimeout(() => process.exit(0), 6000).unref(); // never hang on the way out
-    toss.stopLive();
+    await Promise.race([toss.stopLive(), new Promise(r => setTimeout(r, 800))]); // the relay is told to close its Toss connection, but the hub never waits long
     duo.cancel(); // a run in progress is stopped (its Claude process group is killed) before the hub goes
     await new Promise(r => setTimeout(r, 100));
     await boardHost.stop();
