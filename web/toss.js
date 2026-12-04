@@ -321,6 +321,10 @@ async function refreshTossCandles() {
   const dateFmt = t => { const ms = Date.parse(t); if (!Number.isFinite(ms)) return '—'; return isMinute ? new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms)) : iv === '1M' ? t.slice(0, 7) : t.slice(5, 10); };
   box.append(Charts.candleChart(d.candles, { label: `${sym} ${UNIT_TEXT[iv] ?? iv}`, fmt, dateFmt }));
   const last = d.candles.at(-1), prev = d.candles.at(-2);
+  if (last) { // what was really received: when it is fewer than asked, the limit is on Toss's side (it gives only so much history)
+    const n = d.candles.length;
+    box.append(el('p', 'hint', `받은 기간: ${dateFmt(d.candles[0].t)} ~ ${dateFmt(last.t)} · 봉 ${n}개${n < 100 ? ' (요청 100개보다 적음: 토스가 준 기록이 여기까지입니다)' : ''}`));
+  }
   $('tcandle-meta').textContent = last ? `${sym} · 종가 ${fmt(last.c)}${prev ? ` (${pct((last.c / prev.c - 1) * 100)})` : ''}` : '';
 }
 $('tcandle-sym').addEventListener('change', e => { if (e.target.value) { candleSym = e.target.value; $('tcandle-input').value = ''; refreshTossCandles(); } });
