@@ -183,6 +183,7 @@ function renderMyInvest(m) {
 
 let view = 'home';
 function show(v) {
+  const was = view;
   view = v;
   const board = v === 'board';
   const myinvest = v === 'myinvest';
@@ -190,9 +191,10 @@ function show(v) {
   $('view-home').hidden = v !== 'home';
   $('view-board').hidden = !board;
   $('view-myinvest').hidden = !myinvest;
+  $('view-toss').hidden = v !== 'toss';
   $('view-duo').hidden = v !== 'duo';
   if (v === 'duo') duoRefresh();
-  for (const [id, on] of [['tab-home', v === 'home'], ['tab-board', board], ['tab-myinvest', myinvest], ['tab-duo', v === 'duo']]) {
+  for (const [id, on] of [['tab-home', v === 'home'], ['tab-board', board], ['tab-toss', v === 'toss'], ['tab-myinvest', myinvest], ['tab-duo', v === 'duo']]) {
     $(id).classList.toggle('on', on);
     $(id).setAttribute('aria-selected', String(on));
   }
@@ -200,7 +202,9 @@ function show(v) {
   $('zoom-ui').hidden = framed;
   $('boardview-open').hidden = !framed;
   if (!board) $('boardview-status').textContent = '';
-  history.replaceState(null, '', board ? '#board' : myinvest ? '#myinvest' : v === 'duo' ? '#duo' : location.pathname);
+  history.replaceState(null, '', board ? '#board' : myinvest ? '#myinvest' : v === 'duo' ? '#duo' : v === 'toss' ? '#toss' : location.pathname);
+  if (was !== v) window.scrollTo(0, 0); // a new screen starts at its top
+  if (v === 'toss' && was !== 'toss' && typeof refreshTossFlow === 'function') { refreshTossFlow(); refreshTossLive(); } // these two only run while this tab is open
   syncBoardView();
   syncMyInvestView();
 }
@@ -250,6 +254,8 @@ $('uz-in').addEventListener('click', () => nudgeUi(1)); $('uz-out').addEventList
 applyUi();
 $('tab-home').addEventListener('click', () => show('home'));
 $('tab-duo').addEventListener('click', () => show('duo'));
+$('tab-toss').addEventListener('click', () => show('toss'));
+$('to-toss').addEventListener('click', () => { show('toss'); $('tab-toss').focus(); });
 $('tab-board').addEventListener('click', () => { show('board'); if (Date.now() - lastOk > 15000 || !boardInfo.running) refresh(); });
 $('tab-myinvest').addEventListener('click', () => show('myinvest'));
 $('to-board').addEventListener('click', () => { show('board'); if (Date.now() - lastOk > 15000 || !boardInfo.running) refresh(); });
@@ -285,6 +291,7 @@ $('btn-hub-update')?.addEventListener('click', async () => {
 if (location.hash === '#board') show('board');
 if (location.hash === '#myinvest') show('myinvest');
 if (location.hash === '#duo') show('duo');
+if (location.hash === '#toss') show('toss');
 
 
 // ---- Claude Code on this Mac: which model, working or idle, tokens used, and (if switched on) how much of the limit is left ----

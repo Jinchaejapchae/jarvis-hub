@@ -9,14 +9,18 @@ const kst = iso => { const t = Date.parse(iso); return Number.isFinite(t) ? new 
 const EVENT_TEXT = { PENDING: '접수', PARTIAL_FILL: '부분 체결', FILL: '체결', CANCELING: '취소 중', CANCELED: '취소됨', REPLACING: '정정 중', REPLACED: '정정됨', REJECTED: '거부됨', CANCEL_REJECTED: '취소 거부', REPLACE_REJECTED: '정정 거부', FILLED: '체결', PARTIAL_FILLED: '부분 체결' };
 const SIDE_TEXT = { BUY: '매수', SELL: '매도' };
 let tossHas = true, tossGone = false, tossAcct = null, tossLive = null;
+let tossIns = null; // the last 수급 연결 answer (the home summary mentions my names in the ranking)
 let tossGen = 0; // bumped when the key is saved or deleted: answers that were already on their way are thrown away
 
-try { const on = localStorage.getItem('toss-mask') === '1'; $('toss-mask').checked = on; $('toss').classList.toggle('mask', on); } catch { /* storage unavailable */ }
-$('toss-mask').addEventListener('change', e => { $('toss').classList.toggle('mask', e.target.checked); try { localStorage.setItem('toss-mask', e.target.checked ? '1' : '0'); } catch { /* storage unavailable */ } });
+const maskBoxes = [$('toss-mask'), $('tsum-mask')];
+const setMask = on => { document.body.classList.toggle('tossmask', on); for (const b of maskBoxes) b.checked = on; };
+try { setMask(localStorage.getItem('toss-mask') === '1'); } catch { /* storage unavailable */ }
+for (const b of maskBoxes) b.addEventListener('change', e => { setMask(e.target.checked); try { localStorage.setItem('toss-mask', e.target.checked ? '1' : '0'); } catch { /* storage unavailable */ } });
 
 function tossOff(prefix, d, fallback) {
   const off = $(`${prefix}-off`);
   off.hidden = false; $(`${prefix}-body`).hidden = true;
+  if (prefix === 'toss') { const so = $('tsum-off'); so.hidden = false; $('tsum-body').hidden = true; so.textContent = d && d.available === false ? '이 서버에서는 토스증권을 쓸 수 없습니다' : typeof d?.error === 'string' ? d.error : fallback; so.textContent += ' · 토스증권 탭에서 확인하세요'; clear($('tsum-tiles')); $('tsum-meta').textContent = ''; }
   off.textContent = d && d.available === false ? '이 서버에서는 토스증권을 쓸 수 없습니다' : typeof d?.error === 'string' ? d.error : fallback;
   if (d && d.available !== false) showKeyForm(d.hasKey === false || d.kind === 'creds'); // no key, or Toss refused the saved one: ask again; otherwise never
 }
@@ -47,7 +51,7 @@ $('toss-forget').addEventListener('click', async () => {
   let d = {}, ok = false;
   try { const r = await fetch('/api/toss/forget', { method: 'POST', headers: { 'x-jarvis': '1' }, signal: timeout(30000) }); d = await r.json().catch(() => ({})); ok = r.ok && d.ok === true; } catch { /* shown below */ }
   if (!ok) { msg.textContent = typeof d.error === 'string' ? d.error : '삭제하지 못했습니다. 허브가 켜져 있는지, 로그인(OTP)이 풀리지 않았는지 확인하세요'; return; } // the key is still saved: the page keeps saying so
-  msg.textContent = ''; tossGen++; tossAcct = null; tossLive = null; tossHas = false;
+  msg.textContent = ''; tossGen++; tossAcct = null; tossLive = null; tossIns = null; tossHas = false;
   tossOff('toss', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tflow', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tins', { hasKey: false }, '토스증권 키가 없습니다');
 });
 
@@ -80,6 +84,7 @@ function renderToss() {
     tile('오늘 손익', money(T.dayPl?.krw, 'KRW'), pct(drate), dir(T.dayPl?.krw), true),
     tile('매수 가능', money(d.cash?.krw, 'KRW'), fin(d.cash?.usd) && d.cash.usd ? money(d.cash.usd, 'USD') : null, '', true),
   );
+  renderTossSummary(d);
   const ul = $('toss-rows'); clear(ul);
   const names = {};
   if (!d.items.length) ul.append(el('li', 'empty', '보유 종목이 없습니다'));
@@ -110,7 +115,8 @@ async function refreshTossAccount() {
   const g = tossGen; if (acctBusy === g) return; acctBusy = g;
   try {
     const d = await tossGet('account');
-    if (!d || g !== tossGen) return; // nothing new, or the key changed while it was on its way
+    if (g !== tossGen) return; // the key changed while it was on its way
+    if (!d) { tossAcct = null; tossOff('toss', null, '토스증권 정보를 받지 못했습니다'); return; } // the next poll tries again (tossHas stays on)
     if (d.ok !== true) { /* a key or IP problem is not fixed by asking every 20 s: the slow retry takes over */ tossHas = d.hasKey !== false && d.available !== false && !['creds', 'ip', 'blocked', 'forbidden', 'revoked', 'auth', 'relaytoken'].includes(d.kind); if (d.available === false) tossGone = true; tossAcct = null; tossOff('toss', d, '토스증권 정보를 받지 못했습니다'); return; }
     tossHas = true; tossAcct = d; showKeyForm(false); renderToss();
   } finally { if (acctBusy === g) acctBusy = -1; }
@@ -155,8 +161,8 @@ async function refreshTossFlow() {
   try { const [f, m] = await Promise.all([tossGet('flow'), tossGet('market')]); if ((f || m) && g === tossGen) renderTossFlow(f, m); } finally { if (flowBusy === g) flowBusy = -1; }
 }
 setInterval(() => { if (!document.hidden && tossHas) refreshTossAccount(); }, 20_000);
-setInterval(() => { if (!document.hidden && tossHas && tossAcct) refreshTossLive(); }, 3_000);
-setInterval(() => { if (!document.hidden && tossHas) refreshTossFlow(); }, 60_000);
+setInterval(() => { if (!document.hidden && view === 'toss' && tossHas && tossAcct) refreshTossLive(); }, 3_000);
+setInterval(() => { if (!document.hidden && view === 'toss' && tossHas) refreshTossFlow(); }, 60_000);
 setInterval(() => { if (!document.hidden && !tossHas && !tossGone) { tossHas = true; refreshTossAccount(); refreshTossFlow(); refreshTossInsight(); } }, 120_000); // no key yet: look again now and then
 refreshTossAccount().then(refreshTossLive);
 refreshTossFlow();
@@ -195,7 +201,19 @@ function renderTossInsight(d) {
 let insBusy = -1;
 async function refreshTossInsight() {
   const g = tossGen; if (insBusy === g) return; insBusy = g;
-  try { const d = await tossGet('insight'); if (d && g === tossGen) renderTossInsight(d); } finally { if (insBusy === g) insBusy = -1; }
+  try { const d = await tossGet('insight'); if (d && g === tossGen) { tossIns = d.ok === true ? d : null; renderTossInsight(d); if (tossAcct) renderTossSummary(tossAcct); } } finally { if (insBusy === g) insBusy = -1; }
 }
 setInterval(() => { if (!document.hidden && tossHas) refreshTossInsight(); }, 60_000);
 refreshTossInsight();
+
+// Home: one line about the account (the details live on the 토스증권 tab). The amounts blur with the same "금액 가리기" switch.
+function renderTossSummary(d) {
+  const T = d.totals ?? {};
+  const t = $('tsum-tiles'); clear(t);
+  const drate = fin(T.dayRate) ? T.dayRate * 100 : null;
+  t.append(tile('평가금액', money(T.value?.krw, 'KRW'), null, '', true), tile('오늘 손익', money(T.dayPl?.krw, 'KRW'), pct(drate), dir(T.dayPl?.krw), true));
+  const ins = tossIns;
+  if (ins?.holdings?.held) { const m = ins.holdings.matched; t.append(tile('수급 상위에 든 내 종목', `${m.length}개`, m.length ? m.slice(0, 2).map(x => x.name || x.symbol).join(', ') : null, '', true)); }
+  $('tsum-off').hidden = true; $('tsum-body').hidden = false;
+  $('tsum-meta').textContent = d.accountType === 'BROKERAGE' ? '종합매매' : '';
+}
