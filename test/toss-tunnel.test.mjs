@@ -100,3 +100,13 @@ test('probe: tells an open port from a closed one', async () => {
   await new Promise(r => srv.close(r));
   assert.equal(await probe(port), false);
 });
+
+test('install: a key in a folder macOS keeps private from login programs is refused up front, with the fix, and nothing changes', async () => {
+  for (const dir of ['Downloads', 'Desktop', 'Documents']) {
+    const { d, log } = fake();
+    await assert.rejects(installTunnel({ ...opts, key: `/Users/me/${dir}/k.key` }, d), e => new RegExp(`~/${dir}`).test(e.message) && /~\/\.ssh/.test(e.message), dir);
+    assert.deepEqual(log, []);
+  }
+  await installTunnel({ ...opts, key: '/Users/me/.ssh/k.key' }, fake().d); // other places are fine
+  await installTunnel({ ...opts, key: '/Users/me/Downloads2/k.key' }, fake().d); // a folder that only starts with the same letters is not the protected one
+});

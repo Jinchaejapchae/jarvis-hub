@@ -60,6 +60,8 @@ export async function installTunnel(o, d = {}) {
   const key = expand(o.key, home), port = strictInt(o.port, 'port') ?? 5291, remotePort = strictInt(o['remote-port'], 'remote-port') ?? 5291;
   const plistFile = join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`), logDir = join(home, 'Library', 'Logs');
   const text = buildPlist({ key, server: o.server, port, remotePort, logDir }); // every value is checked before anything on disk or in launchd changes
+  // macOS keeps these folders private from programs that start by themselves (launchd): ssh would fail with "Operation not permitted" at every try
+  for (const dir of ['Downloads', 'Desktop', 'Documents']) if (key === join(home, dir) || key.startsWith(`${join(home, dir)}/`)) throw new Error(`키 파일이 맥의 보호 폴더(~/${dir})에 있어서, 자동으로 시작되는 터널이 읽지 못합니다. ~/.ssh 로 복사한 뒤 그 경로로 다시 실행하세요:\n  mkdir -p ~/.ssh && chmod 700 ~/.ssh && cp "키파일경로" ~/.ssh/jarvis-oracle.key && chmod 600 ~/.ssh/jarvis-oracle.key\n  그리고 --key ~/.ssh/jarvis-oracle.key`);
   const st = await statFile(key).catch(() => null);
   if (!st?.isFile()) throw new Error(`키 파일을 찾지 못했습니다: ${key}`);
   const had = await launchctl('print', `gui/${uid}/${LABEL}`).then(() => true, () => false);
