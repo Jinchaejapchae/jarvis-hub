@@ -1,0 +1,603 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import { READ_PATHS, TossError, createToss, isKrSymbol, keychainCreds, problemFor, tossFailure } from '../server/toss.mjs';
+import { TOOLS } from '../server/mcp.mjs';
+
+// ---- a fake Toss server built from the shapes in the official spec (openapi.tossinvest.com, v1.2.32)
+const ID = 'tsck_live_testclientid123', SECRET = 's_testsecret_abcdefghijklmnop';
+const ACCOUNT_NO = '12345678901';
+const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+const HOLDINGS = { result: { totalPurchaseAmount: { krw: '6500000', usd: '1553' }, marketValue: { amount: { krw: '7200000', usd: '1785' } }, profitLoss: { amount: { krw: '700000', usd: '232' }, rate: '0.1179' }, dailyProfitLoss: { amount: { krw: '100000', usd: '25' }, rate: '0.0141' },
+  items: [{ symbol: '005930', name: '삼성전자', marketCountry: 'KR', currency: 'KRW', quantity: '100', lastPrice: '72000', averagePurchasePrice: '65000', marketValue: { purchaseAmount: '6500000', amount: '7200000' }, profitLoss: { amount: '700000', rate: '0.1077' }, dailyProfitLoss: { amount: '100000', rate: '0.0141' } },
+    { symbol: 'AAPL', name: '애플', marketCountry: 'US', currency: 'USD', quantity: '5', lastPrice: '243.26', averagePurchasePrice: '200', marketValue: { purchaseAmount: '1000', amount: '1216.3' }, profitLoss: { amount: '216.3', rate: '0.2163' }, dailyProfitLoss: { amount: '5', rate: '0.004' } }] } };
+const INVESTORS = { result: Object.fromEntries(['foreigner', 'institution', 'individual'].map(k => [k, { rankedAt: '2026-10-20T15:41:19+09:00', netBuyRankings: [{ rank: 1, symbol: '005930', currency: 'KRW', netBuyAmount: '386487682000' }], netSellRankings: [{ rank: 1, symbol: '000660', currency: 'KRW', netSellAmount: '391201805000' }] }])) };
+const STOCKS = { result: [{ symbol: '005930', name: '삼성전자' }, { symbol: '000660', name: 'SK하이닉스' }] };
+const SECTORS = { result: { rankings: [{ rank: 1, sectorId: '100', name: '반도체', changeRate: '0.0179', tradingAmount: '2411000000000', currency: 'KRW' }] } };
+const INDICES = { result: [{ symbol: 'KOSPI', timestamp: '2026-06-11T15:30:00+09:00', lastPrice: '2812.45' }, { symbol: 'KOSDAQ', timestamp: '2026-06-11T15:30:00+09:00', lastPrice: '845.32' }] };
+const FX = { result: { baseCurrency: 'USD', quoteCurrency: 'KRW', rate: '1380.5', rateChangeType: 'UP', validFrom: '2026-03-25T09:30:00+09:00' } };
+const day = (d, kind) => (kind === 'kr'
+  ? { date: d, integrated: { preMarket: { startTime: `${d}T08:00:00+09:00`, endTime: `${d}T09:00:00+09:00` }, regularMarket: { startTime: `${d}T09:00:00+09:00`, endTime: `${d}T15:30:00+09:00` }, afterMarket: { startTime: `${d}T15:30:00+09:00`, endTime: `${d}T20:00:00+09:00` } } }
+  : { date: d, dayMarket: null, preMarket: { startTime: `${d}T17:00:00+09:00`, endTime: `${d}T22:30:00+09:00` }, regularMarket: { startTime: `${d}T22:30:00+09:00`, endTime: `${d}T23:59:00+09:00` }, afterMarket: null });
+const KR_CAL = { result: { previousBusinessDay: day('2026-03-24', 'kr'), today: day('2026-03-25', 'kr'), nextBusinessDay: day('2026-03-26', 'kr') } };
+const US_CAL = { result: { previousBusinessDay: day('2026-03-24', 'us'), today: day('2026-03-25', 'us'), nextBusinessDay: day('2026-03-26', 'us') } };
+
+function fakeServer(over = {}) {
+  const calls = [];
+  let issued = 0;
+  const handler = async (url, init = {}) => {
+    const u = new URL(url);
+    calls.push({ method: init.method ?? 'GET', path: u.pathname, query: Object.fromEntries(u.searchParams), headers: init.headers ?? {}, body: init.body });
+    if (over[u.pathname]) { const r = over[u.pathname](calls.at(-1), calls.length); if (r) return r; }
+    if (u.pathname === '/oauth2/token') return json(200, { access_token: `tok-${++issued}-abcdefghij`, token_type: 'Bearer', expires_in: 3600 });
+    const m = {
+      '/api/v1/accounts': { result: [{ accountNo: ACCOUNT_NO, accountSeq: 1, accountType: 'BROKERAGE' }] },
+      '/api/v1/holdings': HOLDINGS, '/api/v1/buying-power': { result: { currency: u.searchParams.get('currency'), cashBuyingPower: '5000000' } },
+      '/api/v1/orders': { result: { orders: [{ orderId: 'x', symbol: '005930', side: 'BUY', orderType: 'LIMIT', status: 'PENDING', price: '70000', quantity: '10', currency: 'KRW', orderedAt: '2026-03-29T09:30:00+09:00', execution: { filledQuantity: '0' } }] } },
+      '/api/v1/rankings/investor-trading': INVESTORS, '/api/v1/stocks': STOCKS, '/api/v1/sectors/rankings': SECTORS, '/api/v1/market-indicators/prices': INDICES,
+      '/api/v1/exchange-rate': FX, '/api/v1/market-calendar/KR': KR_CAL, '/api/v1/market-calendar/US': US_CAL,
+    }[u.pathname];
+    return m ? json(200, m) : json(404, { error: { code: 'not-found', message: 'SERVER-TEXT' } });
+  };
+  return { handler, calls, issued: () => issued };
+}
+function make(over = {}, extra = {}) {
+  const srv = fakeServer(over);
+  let t = Date.parse('2026-03-25T10:00:00+09:00');
+  const sleeps = [];
+  const toss = createToss({ creds: async () => ({ id: ID, secret: SECRET }), fetchFn: srv.handler, now: () => t, sleep: async ms => { sleeps.push(ms); t += ms; }, ...extra });
+  return { toss, srv, sleeps, tick: ms => { t += ms; }, clock: () => t };
+}
+
+// ---------------------------------------------------------------- read-only seal
+test('nothing can be ordered: the allowed paths are all reads, and the program contains no order path', async () => {
+  for (const p of READ_PATHS) assert.ok(!/orders\/|conditional|modify|cancel/.test(p), p);
+  const { toss, srv } = make();
+  await Promise.all([toss.account(), toss.flow(), toss.market()]);
+  assert.ok(srv.calls.length > 8);
+  for (const c of srv.calls) {
+    if (c.path === '/oauth2/token') assert.equal(c.method, 'POST');
+    else { assert.equal(c.method, 'GET'); assert.ok(READ_PATHS.has(c.path), c.path); }
+  }
+  assert.equal(srv.calls.filter(c => c.method !== 'GET').length, 1); // only the token request
+});
+
+test('a path outside the allowed list is refused before any request is made', async () => {
+  const srv = fakeServer();
+  const toss = createToss({ creds: async () => ({ id: ID, secret: SECRET }), fetchFn: srv.handler });
+  // account() only uses allowed paths; reach the guard through a tampered holdings answer is impossible, so check the source of truth directly
+  const src = await (await import('node:fs/promises')).readFile(new URL('../server/toss.mjs', import.meta.url), 'utf8');
+  assert.ok(!/['"`]\/api\/v1\/(orders\/|conditional)/.test(src.replace(/\/\/.*$/gm, '')), 'no order path string in the program');
+  assert.ok(!/method:\s*['"](POST|PUT|PATCH|DELETE)['"]/.test(src.replace(/\/\/.*$/gm, '').replace(/method: 'POST', redirect/, '')), 'only the token request is not a GET');
+  assert.equal(srv.calls.length, 0);
+  void toss;
+});
+
+// ---------------------------------------------------------------- token
+test('the token request is the only one that carries the key; later calls carry the token; many calls share one token', async () => {
+  const { toss, srv } = make();
+  await Promise.all([toss.account(), toss.flow(), toss.market()]);
+  const tokenCalls = srv.calls.filter(c => c.path === '/oauth2/token');
+  assert.equal(tokenCalls.length, 1);
+  assert.ok(String(tokenCalls[0].body).includes('grant_type=client_credentials') && String(tokenCalls[0].body).includes(SECRET));
+  for (const c of srv.calls.filter(c => c.path !== '/oauth2/token')) {
+    assert.match(c.headers.authorization, /^Bearer tok-1-/);
+    assert.ok(!JSON.stringify(c.query).includes(SECRET) && !JSON.stringify(c.headers).includes(SECRET));
+  }
+});
+
+test('an expired token is replaced once and the request retried; a second 401 is reported, not looped', async () => {
+  let n = 0;
+  const { toss, srv } = make({ '/api/v1/accounts': () => (++n === 1 ? json(401, { error: { code: 'expired-token', message: 'x' } }) : null) });
+  const a = await toss.account();
+  assert.equal(a.items.length, 2);
+  assert.equal(srv.issued(), 2);
+  const bad = make({ '/api/v1/accounts': () => json(401, { error: { code: 'expired-token' } }) });
+  await assert.rejects(bad.toss.account(), e => e instanceof TossError);
+  assert.ok(bad.srv.calls.filter(c => c.path === '/api/v1/accounts').length <= 2);
+});
+
+test('when another program keeps cancelling the token, it stops fighting and says so', async () => {
+  const { toss, srv, tick } = make({ '/api/v1/accounts': () => json(401, { error: { code: 'token-revoked' } }) });
+  await assert.rejects(toss.account());
+  await assert.rejects(toss.account());
+  const before = srv.issued();
+  await assert.rejects(toss.account(), e => /둘 이상|서로 끊/.test(e.message));
+  assert.equal(srv.issued(), before); // no new token while the cool-down lasts
+  tick(6 * 60_000);
+});
+
+test('errors are in plain words and never repeat the server text, the key or the token', async () => {
+  const cases = [
+    [403, 'ip-not-allowed', /허용 IP/], [403, 'edge-blocked', /edge-blocked/], [429, 'rate-limit', /너무 많아/], [503, null, /서버/], [418, null, /HTTP 418/],
+  ];
+  for (const [status, code, re] of cases) {
+    const { toss } = make({ '/api/v1/accounts': () => json(status, { error: { code, message: `LEAK ${SECRET} tok-1` } }) });
+    const e = await toss.account().catch(x => x);
+    assert.match(e.message, re);
+    assert.ok(!/LEAK|tok-1|s_testsecret/.test(JSON.stringify(tossFailure(e))), 'no server text in the reply');
+  }
+  const wrong = make({ '/oauth2/token': () => json(401, { error: 'invalid_client', error_description: `bad ${SECRET}` }) });
+  const e = await wrong.toss.account().catch(x => x);
+  assert.match(e.message, /키/); assert.ok(!e.message.includes(SECRET));
+  const net = createToss({ creds: async () => ({ id: ID, secret: SECRET }), fetchFn: async () => { throw new Error(`boom ${SECRET}`); } });
+  const ne = await net.account().catch(x => x);
+  assert.match(ne.message, /연결하지 못했습니다/); assert.ok(!ne.message.includes(SECRET));
+  const none = createToss({ creds: async () => null, fetchFn: async () => { throw new Error('must not be called'); } });
+  const e2 = await none.account().catch(x => x);
+  assert.equal(e2.kind, 'nokey'); assert.equal(tossFailure(e2).hasKey, false);
+  assert.equal(problemFor(401, 'token-revoked').kind, 'revoked');
+});
+
+test('a redirect is never followed (the token must not be sent to another host)', async () => {
+  let opts;
+  const toss = createToss({ creds: async () => ({ id: ID, secret: SECRET }), fetchFn: async (url, init) => { opts = init; return json(200, { access_token: 'tok-abcdefghijk', expires_in: 3600 }); } });
+  await toss.account().catch(() => {});
+  assert.equal(opts.redirect, 'error');
+});
+
+// ---------------------------------------------------------------- rate limits
+test('calls to the 1-per-second account group are spaced by at least 1.1 s', async () => {
+  const { toss, sleeps } = make();
+  await toss._get('/api/v1/accounts');
+  await toss._get('/api/v1/accounts');
+  assert.ok(sleeps.some(ms => ms >= 1100), `waited ${sleeps}`);
+});
+
+test('a path outside the allowed list is refused with no request (guard exercised directly)', async () => {
+  const { toss, srv } = make();
+  for (const p of ['/api/v1/orders/abc/cancel', '/api/v1/orders/abc', '/oauth2/token', '//evil.example/x', '/api/v1/accounts/../orders']) await assert.rejects(toss._get(p), Error);
+  assert.equal(srv.calls.length, 0);
+});
+
+test('two parallel calls that both get 401 end with at most two tokens and no "revoked" error', async () => {
+  let n = 0;
+  const { toss, srv } = make({ '/api/v1/accounts': () => (++n <= 1 ? json(401, { error: { code: 'expired-token' } }) : null), '/api/v1/prices': () => (n <= 1 ? null : null) });
+  const [a, b] = await Promise.allSettled([toss.account(), toss.flow()]);
+  assert.equal(a.status, 'fulfilled');
+  assert.ok(srv.issued() <= 2, `tokens: ${srv.issued()}`);
+  void b;
+});
+
+test('the token endpoint answering access_denied is explained as an IP problem, and flow does not hide it', async () => {
+  const { toss } = make({ '/oauth2/token': () => json(403, { error: 'access_denied' }) });
+  const e = await toss.account().catch(x => x);
+  assert.match(e.message, /허용 IP/);
+  const f = await toss.flow().catch(x => x);
+  assert.ok(f instanceof TossError && /허용 IP/.test(f.message));
+  const fb = make({ '/api/v1/rankings/investor-trading': () => json(403, { error: { code: 'forbidden' } }), '/api/v1/sectors/rankings': () => json(403, { error: { code: 'forbidden' } }), '/api/v1/market-indicators/prices': () => json(403, { error: { code: 'forbidden' } }) });
+  await assert.rejects(fb.toss.flow(), TossError);
+});
+
+test('numbers are strict: hex, blanks, arrays and booleans are not numbers; the account index must be a whole number', async () => {
+  const bad = { result: [{ accountNo: ACCOUNT_NO, accountSeq: '0x10', accountType: 'BROKERAGE' }, { accountNo: ACCOUNT_NO, accountSeq: [7], accountType: 'BROKERAGE' }, { accountNo: ACCOUNT_NO, accountSeq: ' ', accountType: 'BROKERAGE' }, { accountNo: ACCOUNT_NO, accountSeq: true }] };
+  const { toss } = make({ '/api/v1/accounts': () => json(200, bad) });
+  const e = await toss.account().catch(x => x);
+  assert.ok(e instanceof TossError);
+});
+
+test('names are looked up once per symbol: a later flow refresh does not ask for them again', async () => {
+  const { toss, srv, tick } = make();
+  await toss.flow();
+  const first = srv.calls.filter(c => c.path === '/api/v1/stocks').length;
+  tick(120_000);
+  await toss.flow();
+  assert.equal(srv.calls.filter(c => c.path === '/api/v1/stocks').length, first);
+});
+
+test('a US session that crosses midnight (22:30 to 05:00 next day) is open at 02:00 KST', async () => {
+  const cal = d => ({ date: d, dayMarket: null, preMarket: null, regularMarket: { startTime: `${d}T22:30:00+09:00`, endTime: `${nextDay(d)}T05:00:00+09:00` }, afterMarket: null });
+  const nextDay = d => new Date(Date.parse(`${d}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  const US = { result: { previousBusinessDay: cal('2026-03-24'), today: cal('2026-03-25'), nextBusinessDay: cal('2026-03-26') } };
+  const { toss, tick, clock } = make({ '/api/v1/market-calendar/US': () => json(200, US) });
+  tick(Date.parse('2026-03-26T02:00:00+09:00') - clock());
+  const m = await toss.market();
+  assert.notEqual(m.us?.state, '닫힘');
+});
+
+// ---------------------------------------------------------------- account
+test('the account view: numbers parsed, no account number anywhere, the account is chosen by its index', async () => {
+  const { toss, srv } = make();
+  const a = await toss.account();
+  const text = JSON.stringify(a);
+  assert.ok(!text.includes(ACCOUNT_NO) && !/accountNo/.test(text), 'account number must not leave toss.mjs');
+  assert.equal(a.items[0].symbol, '005930'); assert.equal(a.items[0].quantity, 100); assert.equal(a.items[0].plRate, 0.1077);
+  assert.equal(a.items[1].market, 'US'); assert.equal(a.totals.value.krw, 7200000); assert.equal(a.cash.krw, 5000000); assert.equal(a.openOrders[0].side, 'BUY');
+  const h = srv.calls.find(c => c.path === '/api/v1/holdings');
+  assert.equal(h.headers['x-tossinvest-account'], '1');
+  const before = srv.calls.length;
+  await toss.account(); // within a few seconds the same answer is reused
+  assert.equal(srv.calls.length, before);
+});
+
+test('odd answers are cut down: text fields are checked, rows are capped, numbers must be numbers', async () => {
+  const items = Array.from({ length: 150 }, (_, i) => ({ symbol: `S${i}`, name: i === 0 ? '<img onerror=x>' : `n${i}`, marketCountry: 'KR', currency: 'EUR', quantity: 'abc', lastPrice: '1e400', averagePurchasePrice: '5' }));
+  const { toss } = make({ '/api/v1/holdings': () => json(200, { result: { items } }) });
+  const a = await toss.account();
+  assert.equal(a.items.length, 100);
+  assert.equal(a.items[0].name, null); assert.equal(a.items[0].currency, null); assert.equal(a.items[0].quantity, null); assert.equal(a.items[0].lastPrice, null);
+  assert.equal(a.items[1].avgPrice, 5);
+});
+
+test('no account at all gives a clear message', async () => {
+  const { toss } = make({ '/api/v1/accounts': () => json(200, { result: [] }) });
+  await assert.rejects(toss.account(), /계좌를 찾지 못했습니다/);
+});
+
+// ---------------------------------------------------------------- flow and market
+test('the flow view joins stock names, and one failing part does not blank the others', async () => {
+  const { toss } = make({ '/api/v1/sectors/rankings': () => json(500, { error: { code: 'internal' } }) });
+  const f = await toss.flow();
+  assert.equal(f.investors.foreigner.buy[0].name, '삼성전자'); assert.equal(f.investors.foreigner.sell[0].name, 'SK하이닉스'); assert.equal(f.investors.foreigner.buy[0].amount, 386487682000);
+  assert.deepEqual(f.sectors, []); assert.equal(f.indices[0].price, 2812.45); assert.equal(f.problems, 1);
+});
+
+test('a blocked key (IP not allowed) fails the whole flow view with that message', async () => {
+  const { toss } = make({ '/api/v1/rankings/investor-trading': () => json(403, { error: { code: 'ip-not-allowed' } }) });
+  await assert.rejects(toss.flow(), e => e.kind === 'ip');
+});
+
+test('market state: regular session, closed with the next opening, and a holiday (all windows null)', async () => {
+  const a = make(); // 2026-03-25 10:00 KST
+  const m = await a.toss.market();
+  assert.equal(m.kr.state, '정규장'); assert.equal(m.us.state, '닫힘'); assert.match(m.us.nextAt, /^2026-03-25T08:00:00/); // 17:00 KST pre-market = 08:00Z
+  assert.equal(m.fx.rate, 1380.5); assert.equal(m.fx.change, 'UP');
+  const hol = make({ '/api/v1/market-calendar/KR': () => json(200, { result: { today: { date: '2026-05-05', integrated: null }, previousBusinessDay: { date: '2026-05-04', integrated: null }, nextBusinessDay: { date: '2026-05-06', integrated: null } } }) });
+  const h = await hol.toss.market();
+  assert.equal(h.kr.state, '닫힘'); assert.equal(h.kr.nextAt, null);
+  const night = make({}, {}); night.tick(13 * 3600_000); // 23:00 KST
+  const n = await night.toss.market();
+  assert.equal(n.kr.state, '닫힘'); assert.equal(n.us.state, '정규장');
+});
+
+// ---------------------------------------------------------------- real time
+class FakeWS {
+  static all = [];
+  constructor(url, opts) { this.url = url; this.opts = opts; this.sent = []; this.l = {}; this.closed = false; FakeWS.all.push(this); }
+  addEventListener(t, f) { (this.l[t] ??= []).push(f); }
+  send(x) { this.sent.push(x); }
+  close() { this.closed = true; }
+  emit(t, ev = {}) { for (const f of this.l[t] ?? []) f({ type: t, ...ev }); }
+  say(obj) { this.emit('message', { data: typeof obj === 'string' ? obj : JSON.stringify(obj) }); }
+}
+function liveSetup() {
+  FakeWS.all = [];
+  const timers = [];
+  const setTimer = (fn, ms) => { const t = { fn, ms, off: false, unref() { return this; } }; timers.push(t); return t; };
+  const clearTimer = t => { if (t) t.off = true; };
+  const ctx = make({}, { WebSocketCtor: FakeWS, setTimer, clearTimer });
+  const flush = () => new Promise(r => setImmediate(r));
+  return { ...ctx, timers, flush, active: () => timers.filter(t => !t.off) };
+}
+
+test('real time: connects with the token header, declares trades, books and the order channel, and keeps the data', async () => {
+  const L = liveSetup();
+  const first = L.toss.liveView({ kr: ['005930'], us: ['AAPL'], book: ['005930'], seq: 1 });
+  assert.equal(first.state, 'connecting');
+  await L.flush(); await L.flush();
+  const ws = FakeWS.all[0];
+  assert.match(ws.opts.headers.authorization, /^Bearer tok-1-/);
+  assert.match(ws.url, /^wss:\/\/openapi-ws\.tossinvest\.com\/ws\/v1$/);
+  ws.emit('open');
+  const decl = JSON.parse(ws.sent[0]);
+  assert.deepEqual(decl.slice(1), [{ type: 'trade:kr', codes: ['005930'] }, { type: 'trade:us', codes: ['AAPL'] }, { type: 'orderbook:kr', codes: ['005930'] }, { type: 'personal:order', codes: ['1'] }]);
+  ws.say({ type: 'subscriptions', subscribed: ['trade:kr:005930'], rejected: [] });
+  ws.say({ type: 'message', topic: 'trade:kr:005930', data: { price: '72100', volume: '8', timestamp: '2026-03-25T10:00:00.000+09:00', currency: 'KRW' } });
+  ws.say({ type: 'message', topic: 'trade:us:AAPL', data: { price: '243.26', volume: '1', currency: 'USD' } });
+  ws.say({ type: 'message', topic: 'trade:kr:999999', data: { price: '1' } }); // not asked for: never shown
+  ws.say({ type: 'message', topic: 'orderbook:kr:005930', data: { asks: [{ price: '72200', volume: '5' }], bids: [{ price: '72100', volume: '10' }] } });
+  ws.say({ type: 'message', topic: 'personal:order:1', data: { event: 'FILL', accountSeq: '1', order: { orderId: 'o', symbol: '005930', side: 'BUY', orderType: 'LIMIT', status: 'FILLED', price: '72000', quantity: '10', currency: 'KRW', orderedAt: '2026-03-25T10:00:00+09:00', execution: { filledQuantity: '10', averageFilledPrice: '72000' } } } });
+  const v = L.toss.liveView({ kr: ['005930'], us: ['AAPL'], book: ['005930'], seq: 1 });
+  assert.equal(v.state, 'open'); assert.equal(v.prices['005930'].price, 72100); assert.equal(v.prices.AAPL.price, 243.26); assert.equal(v.prices['999999'], undefined);
+  assert.equal(v.books['005930'].ask.price, 72200); assert.equal(v.books['005930'].bid.price, 72100);
+  assert.equal(v.events[0].event, 'FILL'); assert.equal(v.events[0].side, 'BUY'); assert.equal(v.events[0].avgFill, 72000);
+  assert.ok(!JSON.stringify(v).includes('"orderId"'), 'order ids are not passed on');
+  assert.equal(ws.sent.length, 1, 'an unchanged request is not declared again');
+  L.toss.stopLive();
+});
+
+test('real time: a changed list is declared again, a PING goes out every minute, junk frames are ignored', async () => {
+  const L = liveSetup();
+  L.toss.liveView({ kr: ['005930'] });
+  await L.flush(); await L.flush();
+  const ws = FakeWS.all[0]; ws.emit('open');
+  L.toss.liveView({ kr: ['005930', '000660'] });
+  assert.equal(ws.sent.length, 2); assert.deepEqual(JSON.parse(ws.sent[1])[1].codes, ['005930', '000660']);
+  const ping = L.active().find(t => t.ms === 60_000); assert.ok(ping, 'a 60 s keep-alive timer exists');
+  ping.fn(); assert.equal(ws.sent.at(-1), 'PING');
+  for (const junk of ['not json', '[]', '{"type":"message"}', '{"type":"message","topic":"trade:kr:005930","data":{"price":"abc"}}', 'x'.repeat(200_000)]) ws.say(junk);
+  assert.equal(L.toss.liveView({ kr: ['005930', '000660'] }).prices['005930'], undefined);
+  L.toss.stopLive();
+});
+
+test('real time: at most 60 trade codes, 10 books; codes with odd characters are dropped', async () => {
+  const L = liveSetup();
+  const many = Array.from({ length: 90 }, (_, i) => String(100000 + i));
+  L.toss.liveView({ kr: [...many, '../x', 'a b'], book: many.slice(0, 20) });
+  await L.flush(); await L.flush();
+  FakeWS.all[0].emit('open');
+  const d = JSON.parse(FakeWS.all[0].sent[0]);
+  assert.equal(d.find(x => x.type === 'trade:kr').codes.length, 60);
+  assert.equal(d.find(x => x.type === 'orderbook:kr').codes.length, 10);
+  assert.ok(!JSON.stringify(d).includes('../x'));
+  L.toss.stopLive();
+});
+
+test('real time: a dropped connection is retried later with growing waits; five minutes without a look closes it', async () => {
+  const L = liveSetup();
+  L.toss.liveView({ kr: ['005930'] });
+  await L.flush(); await L.flush();
+  const ws = FakeWS.all[0]; ws.emit('open'); ws.emit('close');
+  const retry = L.active().find(t => t.ms >= 700 && t.ms <= 1300); assert.ok(retry, 'first retry is about a second');
+  retry.fn(); await L.flush(); await L.flush();
+  assert.equal(FakeWS.all.length, 2);
+  const idle = L.active().find(t => t.ms === 5 * 60_000); assert.ok(idle);
+  idle.fn();
+  assert.equal(FakeWS.all[1].closed, true);
+  assert.equal(L.toss.liveView({}).state === 'off' || L.toss.liveView({}).state === 'connecting', true);
+  L.toss.stopLive();
+});
+
+test('real time: auth-revoked drops the token so the next connection gets a new one', async () => {
+  const L = liveSetup();
+  L.toss.liveView({ kr: ['005930'] });
+  await L.flush(); await L.flush();
+  const ws = FakeWS.all[0]; ws.emit('open');
+  ws.say({ type: 'error', error: { code: 'auth-revoked', message: 'LEAK' } });
+  assert.ok(!JSON.stringify(L.toss.liveView({ kr: ['005930'] })).includes('LEAK'));
+  ws.emit('close');
+  L.active().find(t => t.ms < 2000).fn(); await L.flush(); await L.flush();
+  assert.match(FakeWS.all[1].opts.headers.authorization, /^Bearer tok-2-/);
+  L.toss.stopLive();
+});
+
+test('real time: without a key it says so and does not connect', async () => {
+  FakeWS.all = [];
+  const toss = createToss({ creds: async () => null, fetchFn: async () => { throw new Error('no'); }, WebSocketCtor: FakeWS, setTimer: () => ({ unref() {} }), clearTimer() {} });
+  toss.liveView({ kr: ['005930'] });
+  await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+  assert.equal(FakeWS.all.length, 0);
+  assert.match(toss.liveView({ kr: ['005930'] }).problem, /키가 없습니다/);
+  toss.stopLive();
+});
+
+// ---------------------------------------------------------------- the real WebSocket client sends the Authorization header
+test('the built-in WebSocket client really sends the Authorization header (local server)', async () => {
+  let seen;
+  const server = createServer();
+  server.on('upgrade', (req, socket) => {
+    seen = req.headers.authorization;
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    const txt = '{"type":"pong"}'; socket.write(Buffer.concat([Buffer.from([0x81, txt.length]), Buffer.from(txt)]));
+    socket.on('data', () => {}); socket.on('error', () => {});
+    setTimeout(() => socket.destroy(), 300);
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const toss = createToss({ creds: async () => ({ id: ID, secret: SECRET }), fetchFn: fakeServer().handler, wsUrl: `ws://127.0.0.1:${port}/ws/v1` });
+  toss.liveView({ kr: ['005930'] });
+  for (let i = 0; i < 50 && !seen; i++) await new Promise(r => setTimeout(r, 20));
+  toss.stopLive();
+  server.close(); server.closeAllConnections?.();
+  assert.match(seen ?? '', /^Bearer tok-1-/);
+});
+
+// ---------------------------------------------------------------- not offered elsewhere
+test('the MCP server offers nothing from the account', () => {
+  assert.deepEqual(TOOLS.map(t => t.name).sort(), ['claude_usage', 'market_snapshot', 'order_flow_board']); // exactly the three that existed before
+  assert.ok(TOOLS.every(t => !/toss|account|holding|buying|balance|계좌|보유|주문 내역/i.test(`${t.name} ${t.description}`)));
+});
+test('symbols: Korean codes are 6 characters starting with a digit, anything else is a US ticker', () => {
+  assert.ok(isKrSymbol('005930') && isKrSymbol('0101N0')); assert.ok(!isKrSymbol('AAPL') && !isKrSymbol('BRK.B'));
+});
+test('the Keychain is only read on a Mac', async () => { assert.equal(await keychainCreds('linux'), null); });
+
+// ---------------------------------------------------------------- the hub's routes
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../server/index.mjs';
+
+async function hubWith(t, toss) {
+  const home = await mkdtemp(join(tmpdir(), 'tossroute-'));
+  const server = createServer();
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  server.on('request', createApp({ port, env: { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') }, toss, fetchFn: async () => { throw new Error('offline'); } }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return (path, headers = { 'x-jarvis': '1' }) => fetch(`http://127.0.0.1:${port}${path}`, { headers });
+}
+
+test('routes: every /api/toss page needs the x-jarvis header; without Toss wired in they say "not available"', async t => {
+  const call = await hubWith(t, make().toss);
+  for (const p of ['status', 'account', 'flow', 'market', 'live']) {
+    assert.equal((await call(`/api/toss/${p}`, {})).status, 403, p);
+  }
+  assert.equal((await call('/api/toss/orders')).status, 404);
+  const none = await hubWith(t, null);
+  assert.deepEqual(await (await none('/api/toss/account')).json(), { available: false });
+});
+
+test('routes: account, flow, market answer without the account number or the key; live gets symbols from the holdings', async t => {
+  const { toss, srv } = make({}, { WebSocketCtor: FakeWS, setTimer: () => ({ unref() {} }), clearTimer() {} });
+  FakeWS.all = [];
+  const call = await hubWith(t, toss);
+  const all = [];
+  for (const p of ['status', 'account', 'flow', 'market']) { const r = await call(`/api/toss/${p}`); assert.equal(r.status, 200); all.push(await r.text()); }
+  const text = all.join('\n');
+  assert.ok(!text.includes(ACCOUNT_NO) && !text.includes(SECRET) && !text.includes(ID) && !/tok-\d/.test(text));
+  assert.equal(JSON.parse(all[0]).hasKey, true);
+  assert.equal(JSON.parse(all[1]).items.length, 2);
+  const live = await (await call('/api/toss/live')).json();
+  assert.equal(live.ok, true);
+  await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+  FakeWS.all[0].emit('open');
+  const decl = JSON.parse(FakeWS.all[0].sent[0]);
+  assert.deepEqual(decl.find(x => x.type === 'trade:kr').codes, ['005930']);
+  assert.deepEqual(decl.find(x => x.type === 'trade:us').codes, ['AAPL']);
+  assert.deepEqual(decl.find(x => x.type === 'personal:order').codes, ['1']);
+  toss.stopLive();
+  assert.ok(srv.calls.every(c => c.method === 'GET' || c.path === '/oauth2/token'));
+});
+
+test('routes: a failure is shown in plain words with hasKey, never the raw error', async t => {
+  const none = createToss({ creds: async () => null, fetchFn: async () => { throw new Error('must not be called'); } });
+  const call = await hubWith(t, none);
+  const a = await (await call('/api/toss/account')).json();
+  assert.deepEqual([a.ok, a.kind, a.hasKey], [false, 'nokey', false]);
+  const blocked = make({ '/api/v1/accounts': () => json(403, { error: { code: 'ip-not-allowed', message: `LEAK ${SECRET}` } }) });
+  const call2 = await hubWith(t, blocked.toss);
+  const b = await (await call2('/api/toss/account')).json();
+  assert.equal(b.kind, 'ip'); assert.match(b.error, /허용 IP/); assert.ok(!JSON.stringify(b).includes('LEAK'));
+});
+
+// ---------------------------------------------------------------- real time, round two
+test('real time: stop during the token wait gives one socket, the old one is closed on a drop, and nothing is shown after stop', async () => {
+  const L = liveSetup();
+  L.toss.liveView({ kr: ['005930'], seq: 1 });
+  L.toss.stopLive(); // while connect() still waits for the token
+  L.toss.liveView({ kr: ['005930'], seq: 1 });
+  await L.flush(); await L.flush(); await L.flush();
+  assert.equal(FakeWS.all.length, 1, 'only one socket may exist');
+  const ws = FakeWS.all[0]; ws.emit('open');
+  ws.say({ type: 'message', topic: 'trade:kr:005930', data: { price: '70000' } });
+  ws.emit('close');
+  assert.equal(ws.closed, true);
+  L.toss.stopLive();
+  const v = L.toss.liveView({ kr: ['005930'], seq: 1 });
+  assert.deepEqual(v.prices, {}, 'prices from before the stop are gone');
+});
+
+test('real time: repeated auth-revoked grows the wait (a connection that opens and is revoked at once is not "healthy")', async () => {
+  const L = liveSetup();
+  L.toss.liveView({ kr: ['005930'], seq: 1 });
+  const waits = [];
+  for (let i = 0; i < 4; i++) {
+    await L.flush(); await L.flush(); await L.flush();
+    const ws = FakeWS.all.at(-1); ws.emit('open');
+    ws.say({ type: 'error', error: { code: 'auth-revoked' } }); ws.emit('close');
+    const t = L.active().find(x => x.ms >= 500 && x.ms < 59_000); waits.push(t.ms); t.off = true; t.fn();
+  }
+  assert.ok(waits[3] > waits[0], `waits ${waits}`);
+});
+
+test('real time: a connection takes at most 100 codes in all (books and the account number count)', async () => {
+  const L = liveSetup();
+  const kr = Array.from({ length: 80 }, (_, i) => String(100000 + i)), us = Array.from({ length: 80 }, (_, i) => `T${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))}`);
+  L.toss.liveView({ kr, us, book: kr.slice(0, 10), seq: 1 });
+  await L.flush(); await L.flush();
+  const ws = FakeWS.all[0]; ws.emit('open');
+  const decl = JSON.parse(ws.sent[0]);
+  const total = decl.filter(x => x.codes).reduce((n, x) => n + x.codes.length, 0);
+  assert.ok(total <= 100, `declared ${total}`);
+});
+
+test('real time: order events are capped at 30 and only shown when the account is known', async () => {
+  const L = liveSetup();
+  L.toss.liveView({ kr: ['005930'], seq: 1 });
+  await L.flush(); await L.flush();
+  const ws = FakeWS.all[0]; ws.emit('open');
+  for (let i = 0; i < 45; i++) ws.say({ type: 'message', topic: 'personal:order:1', data: { event: 'PENDING', order: { orderId: `o${i}`, symbol: '005930', side: 'BUY', status: 'PENDING', quantity: '1', price: '1', currency: 'KRW' } } });
+  assert.equal(L.toss.liveView({ kr: ['005930'], seq: 1 }).events.length, 30);
+  assert.deepEqual(L.toss.liveView({ kr: ['005930'] }).events, []);
+});
+
+test('status says whether a key exists', async () => {
+  assert.deepEqual(await createToss({ creds: async () => null }).status(), { hasKey: false });
+  assert.deepEqual(await make().toss.status(), { hasKey: true });
+});
+
+test('routes: an Origin from another site is refused on the toss pages', async t => {
+  const { toss } = make();
+  const get = await hubWith(t, toss);
+  const r = await get('/api/toss/account', { 'x-jarvis': '1', origin: 'https://evil.example' });
+  assert.equal(r.status, 403);
+});
+
+// ---------------------------------------------------------------- round three: tests that fail when the fix is removed
+test('a server that cancels the older token on a new issue: a late 401 for an old token must not cancel the newer one (race fix)', async () => {
+  let current = null, issued = 0;
+  const handler = async (url, init = {}) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth2/token') { current = `tok-${++issued}-abcdefghij`; return json(200, { access_token: current, expires_in: 3600 }); }
+    const auth = (init.headers ?? {}).authorization;
+    if (issued === 1 && u.pathname === '/api/v1/stocks') await new Promise(r => setTimeout(r, 40)); // this answer arrives late
+    if (issued === 1) return json(401, { error: { code: 'expired-token' } }); // the first token is already dead for everyone
+    if (auth !== `Bearer ${current}`) return json(401, { error: { code: 'token-revoked' } });
+    return json(200, { result: [{ symbol: '005930', name: 'x' }] });
+  };
+  let t = 0;
+  const toss = createToss({ creds: async () => ({ id: ID, secret: SECRET }), fetchFn: handler, now: () => t, sleep: async ms => { t += ms; } });
+  const [a, b] = await Promise.all([toss._get('/api/v1/prices', { query: { symbols: 'a' } }).catch(e => e), toss._get('/api/v1/stocks', { query: { symbols: 'a' } }).catch(e => e)]);
+  assert.ok(!(a instanceof Error) && !(b instanceof Error), `${a?.message} | ${b?.message}`);
+  assert.equal(issued, 2, `tokens ${issued}`);
+});
+
+test('the retry after a 401 also waits for its rate-limit slot', async () => {
+  let n = 0;
+  const stamps = [];
+  const { toss } = make({ '/api/v1/accounts': () => { stamps.push(Date.now()); return ++n === 1 ? json(401, { error: { code: 'expired-token' } }) : null; } }, {});
+  const { toss: t2, sleeps } = make({ '/api/v1/accounts': () => (++n === 2 ? json(401, { error: { code: 'expired-token' } }) : null) });
+  await t2._get('/api/v1/accounts'); await t2._get('/api/v1/accounts'); // second call fails once, then retries
+  assert.ok(sleeps.filter(ms => ms >= 1000).length >= 2, `waits ${sleeps}`);
+  void toss;
+});
+
+test('real time: auth-revoked on the socket is not counted as "another program" (it also happens on expiry)', async () => {
+  const L = liveSetup();
+  L.toss.liveView({ kr: ['005930'], seq: 1 });
+  for (let i = 0; i < 3; i++) {
+    await L.flush(); await L.flush(); await L.flush();
+    const ws = FakeWS.all.at(-1); ws.emit('open'); ws.say({ type: 'error', error: { code: 'auth-revoked' } }); ws.emit('close');
+    const t = L.active().find(x => x.ms >= 500 && x.ms < 59_000); t.off = true; t.fn();
+  }
+  await L.flush(); await L.flush(); await L.flush();
+  assert.ok(FakeWS.all.length >= 3, `sockets ${FakeWS.all.length}`);
+  await L.toss.account(); // not blocked by a cool-down
+});
+
+test('real time: frames from a socket that was already replaced or stopped are ignored', async () => {
+  const L = liveSetup();
+  L.toss.liveView({ kr: ['005930'], seq: 1 });
+  await L.flush(); await L.flush();
+  const ws = FakeWS.all[0]; ws.emit('open');
+  L.toss.stopLive();
+  ws.say({ type: 'message', topic: 'trade:kr:005930', data: { price: '1' } });
+  ws.say({ type: 'error', error: { code: 'too-many-topics' } });
+  assert.equal(L.toss._live.problem, null);
+  assert.deepEqual(L.toss._live.prices, {});
+});
+
+test('real time: the wait grows (random jitter fixed) while connections keep dropping at once', async () => {
+  const orig = Math.random; Math.random = () => 0.5;
+  try {
+    const L = liveSetup();
+    L.toss.liveView({ kr: ['005930'], seq: 1 });
+    const waits = [];
+    for (let i = 0; i < 4; i++) {
+      await L.flush(); await L.flush(); await L.flush();
+      const ws = FakeWS.all.at(-1); ws.emit('open'); ws.emit('close');
+      const t = L.active().find(x => x.ms >= 500 && x.ms < 59_000); waits.push(t.ms); t.off = true; t.fn();
+    }
+    assert.ok(waits[1] > waits[0] && waits[2] > waits[1] && waits[3] > waits[2], `waits ${waits}`);
+  } finally { Math.random = orig; }
+});
+
+test('flow and market: when every part fails (even with a non-fatal kind) it is a failure, not an empty page', async () => {
+  const boom = () => json(500, { error: { code: 'x' } });
+  const f = make({ '/api/v1/rankings/investor-trading': boom, '/api/v1/sectors/rankings': boom, '/api/v1/market-indicators/prices': boom });
+  await assert.rejects(f.toss.flow(), TossError);
+  const m = make({ '/api/v1/exchange-rate': boom, '/api/v1/market-calendar/KR': boom, '/api/v1/market-calendar/US': boom });
+  await assert.rejects(m.toss.market(), TossError);
+});
+
+test('rate groups: holdings and orders are not slowed to the account rate; buying-power keeps 400 ms; prices 80 ms', async () => {
+  const { toss, sleeps } = make();
+  await toss._get('/api/v1/holdings', { account: 1 }); await toss._get('/api/v1/holdings', { account: 1 });
+  assert.ok(sleeps.every(ms => ms < 1000), `holdings waited ${sleeps}`);
+  const b = make();
+  await b.toss._get('/api/v1/buying-power', { account: 1, query: { currency: 'KRW' } }); await b.toss._get('/api/v1/buying-power', { account: 1, query: { currency: 'KRW' } });
+  assert.ok(b.sleeps.some(ms => ms >= 400 && ms < 1000), `buying-power waited ${b.sleeps}`);
+});

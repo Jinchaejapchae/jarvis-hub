@@ -17,6 +17,7 @@ import { supportDir } from './statusline.mjs';
 import { createDuo, fileUsage } from './duo.mjs';
 import { cleanStocks, createDart } from './dart.mjs';
 import { createMcp } from './mcp.mjs';
+import { createToss, isKrSymbol, tossFailure } from './toss.mjs';
 import { marketSnapshot } from './market.mjs';
 import { buildOtpAuthUri, generateTotpSecret, verifyTotp } from './totp.mjs';
 import { appendMemo, findVault, gitState, isVault, nextSteps, recentDaily } from './vault.mjs';
@@ -70,7 +71,7 @@ const parseObject = text => {
 };
 
 /** Builds the request handler. `deps` lets tests replace the network and the clock. */
-export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null, duo = null, dart = null, onRestart = null, onShutdown = null } = {}) {
+export function createApp({ port, fetchFn = fetch, env = process.env, now = () => Date.now(), boardHost = null, usage = null, duo = null, dart = null, toss = null, onRestart = null, onShutdown = null } = {}) {
   const cfgFile = configPath(env);
   // settings changes run one after the other: two at once would each read the old file and the second write would drop the first one's field
   let queue = Promise.resolve();
@@ -314,6 +315,30 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
         return json(res, 200, { available: true, ...(await dart.disclosures()) });
       }
 
+      // 토스증권 (read-only): the account, the money flow, the market hours and real-time prices. Personal data: only for this computer's own page
+      // (the x-jarvis header, which a page on another site cannot add), never cached, and never offered through the MCP server.
+      if (url.pathname.startsWith('/api/toss/') && req.method === 'GET') {
+        if (!toss) return json(res, 200, { available: false });
+        if (req.headers['x-jarvis'] !== '1' || !originOk(req.headers.origin)) return json(res, 403, { error: '허용되지 않은 요청입니다' });
+        const part = url.pathname.slice('/api/toss/'.length);
+        try {
+          if (part === 'status') return json(res, 200, { available: true, ...(await toss.status()) });
+          if (part === 'account') return json(res, 200, { available: true, ok: true, ...(await toss.account()) });
+          if (part === 'flow') return json(res, 200, { available: true, ok: true, ...(await toss.flow()) });
+          if (part === 'market') return json(res, 200, { available: true, ok: true, ...(await toss.market()) });
+          if (part === 'live') {
+            // the symbols come from the account's holdings and the watch list in settings; the account's own number never leaves toss.mjs
+            const acct = await toss.account();
+            const cfg = await readConfig(cfgFile);
+            const held = acct.items.map(i => ({ s: i.symbol, kr: i.market ? i.market === 'KR' : isKrSymbol(i.symbol) }));
+            const kr = [...new Set([...held.filter(h => h.kr).map(h => h.s), ...cleanStocks(cfg.watchKr ?? [])])];
+            const us = held.filter(h => !h.kr).map(h => h.s);
+            return json(res, 200, { available: true, ok: true, now: now(), ...toss.liveView({ kr, us, book: kr.slice(0, 10), seq: acct.accountSeq }) });
+          }
+        } catch (e) { return json(res, 200, { available: true, ...tossFailure(e) }); }
+        return json(res, 404, { error: '없는 주소입니다' });
+      }
+
       if (url.pathname === '/api/memo' && req.method === 'POST') {
         if (req.headers['x-jarvis'] !== '1' || !originOk(req.headers.origin)) return json(res, 403, { error: '허용되지 않은 요청입니다' });
         const cfg = await readConfig(cfgFile);
@@ -451,6 +476,7 @@ if (isMain) {
   const usage = new UsageIndex({ dir: claudeDir() });
   const duo = createDuo({ usage: fileUsage(join(sup, 'duo-usage.json')), cap: cfg.duoDailyCap, claudeModel: cfg.duoClaudeModel || 'sonnet', geminiModel: cfg.duoGeminiModel || 'gemini-flash-latest' });
   const dart = createDart({ corpFile: join(sup, 'dart-corp.json'), stocks: async () => (await readConfig(cfgFile)).watchKr });
+  const toss = createToss({ accountSeq: async () => { const n = (await readConfig(cfgFile)).tossAccountSeq; return Number.isInteger(n) && n > 0 ? n : null; } });
   let server;
   const onRestart = async () => {
     if (closing) return;
@@ -470,7 +496,7 @@ if (isMain) {
       process.exit(0);
     }, 1500).unref();
   };
-  server = createServer(createApp({ port, boardHost, usage, duo, dart, onRestart, onShutdown: () => shutdown() }));
+  server = createServer(createApp({ port, boardHost, usage, duo, dart, toss, onRestart, onShutdown: () => shutdown() }));
   server.listen(port, '127.0.0.1', () => {
     console.log(`자비스 허브  →  http://localhost:${port}`);
     boardHost.start().then(st => console.log(`보드: ${st.mode} (${st.url})`)).catch(e => console.error('보드를 시작하지 못했습니다', e));
@@ -484,6 +510,7 @@ if (isMain) {
     if (closing) return;
     closing = true;
     setTimeout(() => process.exit(0), 6000).unref(); // never hang on the way out
+    toss.stopLive();
     duo.cancel(); // a run in progress is stopped (its Claude process group is killed) before the hub goes
     await new Promise(r => setTimeout(r, 100));
     await boardHost.stop();

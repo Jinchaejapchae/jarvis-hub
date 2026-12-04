@@ -134,6 +134,35 @@
       </details>
     </section>
 
+    <section class="card wide" id="toss" aria-labelledby="t-toss">
+      <h2 id="t-toss">토스증권 · 내 계좌 <span id="toss-meta" class="hint"></span>
+        <label class="hint maskbox"><input type="checkbox" id="toss-mask"> 금액 가리기</label></h2>
+      <div id="toss-off" class="empty" hidden></div>
+      <div id="toss-body" hidden>
+        <div id="toss-tiles" class="tiles"></div>
+        <ul id="toss-rows" class="rows"></ul>
+        <h3>미체결 주문</h3><ul id="toss-open" class="rows"></ul>
+        <h3>방금 온 주문 알림 <span id="toss-live-state" class="hint"></span></h3><ul id="toss-events" class="rows"></ul>
+      </div>
+      <details class="how" id="toss-help">
+        <summary>토스증권 키 설정 (읽기 전용으로만 씁니다)</summary>
+        <p>토스증권 앱 설정 &gt; Open API에서 client_id와 client_secret을 받습니다. <b>채팅이나 파일에 적지 말고</b>, 맥 터미널에서 아래 두 명령으로 키체인에만 넣습니다 (입력 칸에 붙여넣고 엔터).</p>
+        <pre>security add-generic-password -U -a "$USER" -s jarvis-toss-id -w
+security add-generic-password -U -a "$USER" -s jarvis-toss-secret -w</pre>
+        <p>같은 설정 화면의 <b>허용 IP 관리</b>에 이 Mac의 인터넷 IP를 등록해야 합니다 (집 IP가 바뀌면 다시 등록). 이 키로는 주문도 낼 수 있어서, 허브는 조회만 하도록 만들어져 있습니다. 키가 의심되면 토스증권에서 바로 폐기하세요. 같은 키로 다른 프로그램이 토큰을 발급하면 서로 끊어지니 한 곳에서만 쓰세요.</p>
+      </details>
+    </section>
+
+    <section class="card wide" aria-labelledby="t-tflow">
+      <h2 id="t-tflow">토스증권 · 수급과 업종 <span id="tflow-meta" class="hint"></span></h2>
+      <div id="tflow-off" class="empty" hidden></div>
+      <div id="tflow-body" hidden>
+        <div id="tflow-tiles" class="tiles"></div>
+        <div id="tflow-inv" class="three"></div>
+        <h3>업종 상승률 상위 (1일)</h3><ul id="tflow-sectors" class="rows"></ul>
+      </div>
+    </section>
+
     <section class="card" aria-labelledby="t-next">
       <h2 id="t-next">내일 이어서 <span id="next-date" class="hint"></span></h2>
       <ul id="next" class="todo"></ul>
@@ -211,5 +240,6 @@
 
   <footer class="muted foot">자비스 허브 · 이 컴퓨터 안에서만 동작합니다 · 참고용이며 투자 권유가 아닙니다</footer>
   <script src="app.js"></script>
+  <script src="toss.js"></script>
 </body>
 </html>

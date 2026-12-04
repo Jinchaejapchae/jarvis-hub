@@ -114,3 +114,11 @@ body.on-board #boardview-status { white-space: nowrap; overflow: hidden; text-ov
 .auth-code-input { text-align: center; font-size: 26px; letter-spacing: 8px; font-weight: 700; padding: 12px; margin: 14px 0 12px; }
 .otp-box { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
 .otp-secret { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; letter-spacing: 1px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; word-break: break-all; user-select: all; }
+
+/* 토스증권 카드 */
+.maskbox { float: right; cursor: pointer; }
+.three { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 16px; margin: 10px 0; }
+.three h3 { margin: 0 0 4px; }
+.three .sub { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+#toss.mask .amt { filter: blur(7px); user-select: none; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; margin-right: 6px; }
