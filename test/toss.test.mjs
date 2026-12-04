@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { READ_PATHS, TossError, createToss, isKrSymbol, keychainCreds, problemFor, tossFailure } from '../server/toss.mjs';
+import { READ_PATHS, TossError, createToss, isKrSymbol, keychainCreds, problemFor, tossFailure, saveKeychainCreds, deleteKeychainCreds } from '../server/toss.mjs';
 import { TOOLS } from '../server/mcp.mjs';
 
 // ---- a fake Toss server built from the shapes in the official spec (openapi.tossinvest.com, v1.2.32)
@@ -600,4 +600,196 @@ test('rate groups: holdings and orders are not slowed to the account rate; buyin
   const b = make();
   await b.toss._get('/api/v1/buying-power', { account: 1, query: { currency: 'KRW' } }); await b.toss._get('/api/v1/buying-power', { account: 1, query: { currency: 'KRW' } });
   assert.ok(b.sleeps.some(ms => ms >= 400 && ms < 1000), `buying-power waited ${b.sleeps}`);
+});
+
+// ---------------------------------------------------------------- the key typed once on the page
+const NEWID = 'tsck_live_newclientid456', NEWSECRET = 's_newsecret_zyxwvutsrqponm';
+function keyed(over = {}, saveResult = true) {
+  const saved = [];
+  const srv = fakeServer(over);
+  const toss = createToss({ creds: async () => (saved.length ? saved.at(-1) : null), saveCreds: async (id, secret) => { if (!saveResult) return false; saved.push({ id, secret }); return true; }, deleteCreds: async () => { saved.length = 0; return true; }, fetchFn: srv.handler, sleep: async () => {} });
+  return { toss, srv, saved };
+}
+
+test('connect: checks the key with a real token request, saves it only when Toss accepts, and reuses that token', async () => {
+  const { toss, srv, saved } = keyed();
+  assert.deepEqual(await toss.status(), { hasKey: false });
+  await toss.connect(NEWID, NEWSECRET);
+  assert.deepEqual(saved, [{ id: NEWID, secret: NEWSECRET }]);
+  assert.deepEqual(await toss.status(), { hasKey: true });
+  await toss.account();
+  assert.equal(srv.issued(), 1, 'the checking token is the one used afterwards');
+});
+
+test('connect: a refused key (wrong key, blocked IP) is not saved and says why', async () => {
+  const bad = keyed({ '/oauth2/token': () => json(401, { error: 'invalid_client' }) });
+  await assert.rejects(bad.toss.connect(NEWID, NEWSECRET), e => e.kind === 'creds');
+  assert.equal(bad.saved.length, 0);
+  const ip = keyed({ '/oauth2/token': () => json(403, { error: 'access_denied' }) });
+  await assert.rejects(ip.toss.connect(NEWID, NEWSECRET), e => e.kind === 'ip');
+  assert.equal(ip.saved.length, 0);
+  for (const [id, secret] of [['short', NEWSECRET], [NEWID, 'has space in it ok'], [NEWID, ''], [undefined, NEWSECRET]]) await assert.rejects(keyed().toss.connect(id, secret), TossError);
+});
+
+test('connect: when the key cannot be kept it says so and does not pretend', async () => {
+  const { toss, saved } = keyed({}, false);
+  await assert.rejects(toss.connect(NEWID, NEWSECRET), e => /확인하지 못했습니다/.test(e.message) && !e.message.includes(NEWSECRET));
+  assert.equal(saved.length, 0);
+  assert.deepEqual(await toss.status(), { hasKey: false });
+});
+
+test('forget: the saved key and everything in memory are gone, and nothing is called without a key', async () => {
+  const { toss, srv } = keyed();
+  await toss.connect(NEWID, NEWSECRET); await toss.account();
+  await toss.forget();
+  assert.deepEqual(await toss.status(), { hasKey: false });
+  const before = srv.calls.length;
+  await assert.rejects(toss.account(), e => e.kind === 'nokey');
+  assert.equal(srv.calls.length, before);
+});
+
+test('keychain write: the key goes through the stdin shell as hex, never as plain text, and is read back', async () => {
+  let lines = null, stored = {};
+  const shell = async l => { lines = l; stored = { id: Buffer.from(l[0].split('-X ')[1], 'hex').toString(), secret: Buffer.from(l[1].split('-X ')[1], 'hex').toString() }; return true; };
+  const ok = await saveKeychainCreds(NEWID, NEWSECRET, { platform: 'darwin', shell, read: async () => stored });
+  assert.equal(ok, true);
+  assert.ok(lines.every(l => !l.includes(NEWSECRET) && !l.includes(NEWID)), 'no plain text in the commands');
+  assert.ok(lines.every(l => /^add-generic-password -U -a [A-Za-z0-9._-]+ -s jarvis-toss-(id|secret) -X [0-9a-f]+$/.test(l)));
+  assert.equal(await saveKeychainCreds(NEWID, NEWSECRET, { platform: 'darwin', shell, read: async () => ({ id: NEWID, secret: 'different_value' }) }), false);
+  assert.equal(await saveKeychainCreds(NEWID, NEWSECRET, { platform: 'darwin', shell, read: async () => null }), false);
+  assert.equal(await saveKeychainCreds(NEWID, NEWSECRET, { platform: 'linux', file: null }), false);
+});
+
+test('key file (not a Mac): readable only by this user, read back, deleted on forget', async () => {
+  const { mkdtemp, stat } = await import('node:fs/promises'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'tosskey-')); const file = join(dir, 'sub', 'toss-key.json');
+  assert.equal(await saveKeychainCreds(NEWID, NEWSECRET, { platform: 'linux', file }), true);
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.deepEqual(await keychainCreds('linux', file), { id: NEWID, secret: NEWSECRET });
+  await deleteKeychainCreds({ platform: 'linux', file });
+  assert.equal(await keychainCreds('linux', file), null);
+});
+
+test('routes: POST /api/toss/key needs x-jarvis and the same Origin, never echoes the key, and a wrong key is not stored', async t => {
+  const { toss, saved } = keyed();
+  const home = await (await import('node:fs/promises')).mkdtemp(join(tmpdir(), 'tossroute-'));
+  const server = createServer(); await new Promise(r => server.listen(0, '127.0.0.1', r)); const port = server.address().port;
+  server.on('request', createApp({ port, env: { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') }, toss, fetchFn: async () => { throw new Error('offline'); } }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const post = (path, body, headers = {}) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  assert.equal((await post('/api/toss/key', { id: NEWID, secret: NEWSECRET })).status, 403);
+  assert.equal((await post('/api/toss/key', { id: NEWID, secret: NEWSECRET }, { 'x-jarvis': '1', origin: 'https://evil.example' })).status, 403);
+  assert.equal(saved.length, 0);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/toss/key`, { headers: { 'x-jarvis': '1' } })).status, 405);
+  assert.equal((await post('/api/toss/key', 'x'.repeat(5000), { 'x-jarvis': '1' })).status, 413);
+  assert.equal((await post('/api/toss/key', { id: NEWID }, { 'x-jarvis': '1' })).status, 400);
+  const r = await post('/api/toss/key', { id: NEWID, secret: NEWSECRET }, { 'x-jarvis': '1' });
+  const text = await r.text();
+  assert.equal(r.status, 200); assert.equal(JSON.parse(text).ok, true);
+  assert.ok(!text.includes(NEWSECRET) && !text.includes(NEWID), 'the key is never sent back');
+  const st = await (await fetch(`http://127.0.0.1:${port}/api/toss/status`, { headers: { 'x-jarvis': '1' } })).json();
+  assert.equal(st.hasKey, true);
+  assert.equal((await post('/api/toss/forget', {}, { 'x-jarvis': '1' })).status, 200);
+  assert.equal(saved.length, 0);
+});
+
+// ---------------------------------------------------------------- the key typed once: races and failures found in review
+function gated(over = {}) {
+  const saved = []; const release = {};
+  const srv = fakeServer(over);
+  const held = new Promise(r => { release.go = r; });
+  let holdNext = false;
+  const fetchFn = async (url, init) => { if (holdNext && new URL(url).pathname === '/oauth2/token') { holdNext = false; await held; } return srv.handler(url, init); };
+  const toss = createToss({ creds: async () => saved.at(-1) ?? { id: ID, secret: SECRET }, saveCreds: async (i, x) => { saved.push({ id: i, secret: x }); return true; }, deleteCreds: async () => { saved.length = 0; return true; }, fetchFn, sleep: async () => {} });
+  return { toss, srv, release, hold: () => { holdNext = true; } };
+}
+
+test('forget while a request is in flight: its answer is not served or saved afterwards', async () => {
+  const g = gated();
+  g.hold();
+  const pending = g.toss.account().catch(e => e);
+  await new Promise(r => setImmediate(r));
+  await g.toss.forget();
+  g.release.go();
+  assert.ok((await pending) instanceof TossError, 'the old request must not return account data');
+  const after = await g.toss.account().catch(e => e);
+  assert.ok(after instanceof Error || after?.items, 'a later call starts clean');
+  assert.equal(g.srv.issued(), 2, 'the late token of the deleted key was thrown away; the later call needed its own');
+});
+
+test('lock (logout) drops the token, the saved answers and the live events; the saved key stays', async () => {
+  const L = liveSetup();
+  await L.toss.account();
+  const before = L.srv.issued();
+  L.toss.lock();
+  await L.toss.account();
+  assert.equal(L.srv.issued(), before + 1, 'a new token is needed after the lock');
+  assert.deepEqual(L.toss._live.events, []);
+});
+
+test('connect twice at once: the second is refused, the first still finishes', async () => {
+  const g = gated(); g.hold();
+  const a = g.toss.connect(NEWID, NEWSECRET);
+  await new Promise(r => setImmediate(r));
+  await assert.rejects(g.toss.connect(NEWID, NEWSECRET), e => /이미/.test(e.message));
+  g.release.go();
+  assert.deepEqual(await a, { connected: true });
+});
+
+test('a delete that runs while connect is saving wins: nothing stays saved', async () => {
+  const g = gated(); g.hold();
+  const a = g.toss.connect(NEWID, NEWSECRET).catch(e => e);
+  await new Promise(r => setImmediate(r));
+  await g.toss.forget();
+  g.release.go();
+  assert.ok((await a) instanceof TossError);
+});
+
+test('forget says so when the key could not be removed', async () => {
+  const toss = createToss({ creds: async () => ({ id: ID, secret: SECRET }), deleteCreds: async () => false, fetchFn: fakeServer().handler });
+  await assert.rejects(toss.forget(), e => /지우지 못했습니다/.test(e.message));
+});
+
+test('keychain delete: removes every item with the service name and checks that none is left', async () => {
+  let items = 3; const calls = [];
+  const run = async args => { calls.push(args[0]); if (args[0] === 'find-generic-password') return items > 0 ? 'x' : null; if (args[0] === 'delete-generic-password') items--; return ''; };
+  assert.equal(await deleteKeychainCreds({ platform: 'darwin', run, read: async () => null }), true);
+  assert.ok(calls.filter(c => c === 'delete-generic-password').length >= 3);
+  assert.equal(await deleteKeychainCreds({ platform: 'darwin', run: async () => 'x', read: async () => null }), false); // never goes away
+});
+
+test('keychain write: when the pair cannot be confirmed the previous key is put back', async () => {
+  const writes = [];
+  const shell = async l => { writes.push(l.map(x => Buffer.from(x.split('-X ')[1], 'hex').toString())); return true; };
+  const prev = { id: 'previous_client_id', secret: 'previous_secret_value' };
+  const ok = await saveKeychainCreds(NEWID, NEWSECRET, { platform: 'darwin', shell, read: async () => prev });
+  assert.equal(ok, false);
+  assert.deepEqual(writes.at(-1), [prev.id, prev.secret], 'the old pair was restored');
+});
+
+test('routes: a body that is not JSON gets a fixed message that does not quote the input', async t => {
+  const { toss } = keyed();
+  const get = await hubWith(t, toss);
+  const port = (await import('node:http')).default ? 0 : 0; void port; void get;
+  const home = await mkdtemp(join(tmpdir(), 'tossroute-'));
+  const server = createServer(); await new Promise(r => server.listen(0, '127.0.0.1', r)); const p = server.address().port;
+  server.on('request', createApp({ port: p, env: { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') }, toss, fetchFn: async () => { throw new Error('offline'); } }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const r = await fetch(`http://127.0.0.1:${p}/api/toss/key`, { method: 'POST', headers: { 'x-jarvis': '1', 'content-type': 'application/json' }, body: `{"id":"x","secret":${NEWSECRET}}` });
+  const text = await r.text();
+  assert.equal(r.status, 400);
+  assert.ok(!text.includes(NEWSECRET) && !text.includes('secret'), text);
+});
+
+test('forget while a DATA answer is on its way: the answer is discarded', async () => {
+  let release; const held = new Promise(r => { release = r; }); let hold = false;
+  const srv = fakeServer();
+  const toss = createToss({ creds: async () => ({ id: ID, secret: SECRET }), fetchFn: async (url, init) => { if (hold && new URL(url).pathname === '/api/v1/accounts') { hold = false; await held; } return srv.handler(url, init); }, deleteCreds: async () => true, sleep: async () => {} });
+  await toss._get('/api/v1/exchange-rate'); // token is ready
+  hold = true;
+  const pending = toss.account().catch(e => e);
+  await new Promise(r => setImmediate(r));
+  await toss.forget();
+  release();
+  assert.ok((await pending) instanceof TossError);
 });

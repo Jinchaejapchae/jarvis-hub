@@ -211,6 +211,7 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
 
         if (url.pathname === '/api/auth/logout') {
           sessions.clear();
+          toss?.lock(); // the real-time connection and what it fetched go away with the session
           const stopServer = Boolean(body.stopServer && typeof onShutdown === 'function');
           json(res, 200, { ok: true, stopping: stopServer }, { 'set-cookie': clearSessionCookie() });
           if (stopServer) setTimeout(() => onShutdown(), 200);
@@ -317,6 +318,22 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
 
       // 토스증권 (read-only): the account, the money flow, the market hours and real-time prices. Personal data: only for this computer's own page
       // (the x-jarvis header, which a page on another site cannot add), never cached, and never offered through the MCP server.
+      // The key is typed once on the Toss card (POST), checked with Toss, and stored in the Keychain. It is never sent back, and the page
+      // forgets it as soon as it is sent. Only this computer's own page (x-jarvis, same Origin, the OTP session when it is on).
+      if (url.pathname === '/api/toss/key' || url.pathname === '/api/toss/forget') {
+        if (req.method !== 'POST') return json(res, 405, { error: '허용되지 않는 방법입니다' });
+        if (!toss) return json(res, 200, { available: false });
+        if (req.headers['x-jarvis'] !== '1' || !originOk(req.headers.origin)) return json(res, 403, { error: '허용되지 않은 요청입니다' });
+        const raw = await readBody(req, 2_000); // too big -> 413
+        let body;
+        try { body = parseObject(raw); } catch { return json(res, 400, { error: '요청 형식이 올바르지 않습니다' }); } // a fixed text: the parser's own message would quote the input
+        try {
+          if (url.pathname === '/api/toss/forget') { await toss.forget(); return json(res, 200, { available: true, ok: true, hasKey: false }); }
+          if (typeof body.id !== 'string' || typeof body.secret !== 'string') return json(res, 400, { error: 'client_id와 client_secret을 모두 넣어 주세요' });
+          await toss.connect(body.id.trim(), body.secret.trim());
+          return json(res, 200, { available: true, ok: true, hasKey: true });
+        } catch (e) { return json(res, 200, { available: true, ...tossFailure(e) }); }
+      }
       if (url.pathname.startsWith('/api/toss/') && req.method === 'GET') {
         if (!toss) return json(res, 200, { available: false });
         if (req.headers['x-jarvis'] !== '1' || !originOk(req.headers.origin)) return json(res, 403, { error: '허용되지 않은 요청입니다' });
@@ -476,7 +493,7 @@ if (isMain) {
   const usage = new UsageIndex({ dir: claudeDir() });
   const duo = createDuo({ usage: fileUsage(join(sup, 'duo-usage.json')), cap: cfg.duoDailyCap, claudeModel: cfg.duoClaudeModel || 'sonnet', geminiModel: cfg.duoGeminiModel || 'gemini-flash-latest' });
   const dart = createDart({ corpFile: join(sup, 'dart-corp.json'), stocks: async () => (await readConfig(cfgFile)).watchKr });
-  const toss = createToss({ accountSeq: async () => { const n = (await readConfig(cfgFile)).tossAccountSeq; return Number.isInteger(n) && n > 0 ? n : null; } });
+  const toss = createToss({ keyFile: join(sup, 'toss-key.json'), accountSeq: async () => { const n = (await readConfig(cfgFile)).tossAccountSeq; return Number.isInteger(n) && n > 0 ? n : null; } });
   let server;
   const onRestart = async () => {
     if (closing) return;

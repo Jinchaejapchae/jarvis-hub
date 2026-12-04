@@ -9,6 +9,7 @@ const kst = iso => { const t = Date.parse(iso); return Number.isFinite(t) ? new 
 const EVENT_TEXT = { PENDING: '접수', PARTIAL_FILL: '부분 체결', FILL: '체결', CANCELING: '취소 중', CANCELED: '취소됨', REPLACING: '정정 중', REPLACED: '정정됨', REJECTED: '거부됨', CANCEL_REJECTED: '취소 거부', REPLACE_REJECTED: '정정 거부', FILLED: '체결', PARTIAL_FILLED: '부분 체결' };
 const SIDE_TEXT = { BUY: '매수', SELL: '매도' };
 let tossHas = true, tossGone = false, tossAcct = null, tossLive = null;
+let tossGen = 0; // bumped when the key is saved or deleted: answers that were already on their way are thrown away
 
 try { const on = localStorage.getItem('toss-mask') === '1'; $('toss-mask').checked = on; $('toss').classList.toggle('mask', on); } catch { /* storage unavailable */ }
 $('toss-mask').addEventListener('change', e => { $('toss').classList.toggle('mask', e.target.checked); try { localStorage.setItem('toss-mask', e.target.checked ? '1' : '0'); } catch { /* storage unavailable */ } });
@@ -17,8 +18,39 @@ function tossOff(prefix, d, fallback) {
   const off = $(`${prefix}-off`);
   off.hidden = false; $(`${prefix}-body`).hidden = true;
   off.textContent = d && d.available === false ? '이 서버에서는 토스증권을 쓸 수 없습니다' : typeof d?.error === 'string' ? d.error : fallback;
-  if (d && d.hasKey === false) $('toss-help').open = true;
+  if (d && d.available !== false) showKeyForm(d.hasKey === false || d.kind === 'creds'); // no key, or Toss refused the saved one: ask again; otherwise never
 }
+// The key form exists only until a key is saved: once Toss accepted it, the fields are gone and nothing about the key is shown again.
+function showKeyForm(on) {
+  $('toss-help').hidden = !on; if (on) $('toss-help').open = true;
+  $('toss-saved').hidden = on;
+}
+$('toss-keyform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const idEl = $('toss-key-id'), secEl = $('toss-key-secret'), msg = $('toss-key-msg'), go = $('toss-key-go');
+  const id = idEl.value.trim(), secret = secEl.value.trim();
+  idEl.value = ''; secEl.value = ''; // the page does not keep the key
+  go.disabled = true; msg.textContent = '토스에 접속해 확인하는 중…';
+  try {
+    const r = await fetch('/api/toss/key', { method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis': '1' }, body: JSON.stringify({ id, secret }), signal: timeout(30000) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.ok === true) {
+      msg.textContent = ''; tossGen++; tossHas = true; tossGone = false; showKeyForm(false);
+      refreshTossAccount().then(refreshTossLive); refreshTossFlow();
+    } else msg.textContent = typeof d.error === 'string' ? d.error : '연결하지 못했습니다';
+  } catch { msg.textContent = '서버에 연결하지 못했습니다. 허브가 켜져 있는지 확인하세요'; }
+  finally { go.disabled = false; }
+});
+$('toss-forget').addEventListener('click', async () => {
+  if (!confirm('저장된 토스증권 키를 이 컴퓨터에서 삭제할까요? (토스 쪽 키는 그대로이니, 폐기는 토스증권에서 하세요)')) return;
+  const msg = $('toss-saved-msg'); msg.textContent = '지우는 중…';
+  let d = {}, ok = false;
+  try { const r = await fetch('/api/toss/forget', { method: 'POST', headers: { 'x-jarvis': '1' }, signal: timeout(30000) }); d = await r.json().catch(() => ({})); ok = r.ok && d.ok === true; } catch { /* shown below */ }
+  if (!ok) { msg.textContent = typeof d.error === 'string' ? d.error : '삭제하지 못했습니다. 허브가 켜져 있는지, 로그인(OTP)이 풀리지 않았는지 확인하세요'; return; } // the key is still saved: the page keeps saying so
+  msg.textContent = ''; tossGen++; tossAcct = null; tossLive = null; tossHas = false;
+  tossOff('toss', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tflow', { hasKey: false }, '토스증권 키가 없습니다');
+});
+
 function tile(label, value, sub, cls = '', amt = false) {
   const t = el('div', 'tile');
   t.append(el('div', 'n', label), el('div', `v ${cls}${amt ? ' amt' : ''}`.trim(), value));
@@ -73,19 +105,19 @@ function renderToss() {
   const st = live.state === 'open' ? '실시간 연결됨' : live.state === 'connecting' ? '연결 중…' : '';
   $('toss-live-state').textContent = live.problem ? `· ${live.problem}` : st ? `· ${st}` : '';
 }
-let tossAcctBusy = false, tossLiveBusy = false, tossFlowBusy = false;
+let acctBusy = -1, liveBusy = -1, flowBusy = -1; // the generation a request belongs to
 async function refreshTossAccount() {
-  if (tossAcctBusy) return; tossAcctBusy = true;
+  const g = tossGen; if (acctBusy === g) return; acctBusy = g;
   try {
     const d = await tossGet('account');
-    if (!d) return; // keeps what is shown
+    if (!d || g !== tossGen) return; // nothing new, or the key changed while it was on its way
     if (d.ok !== true) { /* a key or IP problem is not fixed by asking every 20 s: the slow retry takes over */ tossHas = d.hasKey !== false && d.available !== false && !['creds', 'ip', 'blocked', 'forbidden', 'revoked', 'auth'].includes(d.kind); if (d.available === false) tossGone = true; tossAcct = null; tossOff('toss', d, '토스증권 정보를 받지 못했습니다'); return; }
-    tossHas = true; tossAcct = d; renderToss();
-  } finally { tossAcctBusy = false; }
+    tossHas = true; tossAcct = d; showKeyForm(false); renderToss();
+  } finally { if (acctBusy === g) acctBusy = -1; }
 }
 async function refreshTossLive() {
-  if (tossLiveBusy || !tossAcct) return; tossLiveBusy = true;
-  try { const d = await tossGet('live'); if (d && d.ok) { tossLive = d; renderToss(); } } finally { tossLiveBusy = false; }
+  const g = tossGen; if (liveBusy === g || !tossAcct) return; liveBusy = g;
+  try { const d = await tossGet('live'); if (d && d.ok && g === tossGen) { tossLive = d; renderToss(); } } finally { if (liveBusy === g) liveBusy = -1; }
 }
 function renderTossFlow(f, m) {
   if ((!f || f.ok !== true) && (!m || m.ok !== true)) { tossOff('tflow', f ?? m, '토스증권 정보를 받지 못했습니다'); return; }
@@ -119,8 +151,8 @@ function renderTossFlow(f, m) {
   $('tflow-meta').textContent = at ? `기준 ${kst(at)}` : '';
 }
 async function refreshTossFlow() {
-  if (tossFlowBusy) return; tossFlowBusy = true;
-  try { const [f, m] = await Promise.all([tossGet('flow'), tossGet('market')]); if (f || m) renderTossFlow(f, m); } finally { tossFlowBusy = false; }
+  const g = tossGen; if (flowBusy === g) return; flowBusy = g;
+  try { const [f, m] = await Promise.all([tossGet('flow'), tossGet('market')]); if ((f || m) && g === tossGen) renderTossFlow(f, m); } finally { if (flowBusy === g) flowBusy = -1; }
 }
 setInterval(() => { if (!document.hidden && tossHas) refreshTossAccount(); }, 20_000);
 setInterval(() => { if (!document.hidden && tossHas && tossAcct) refreshTossLive(); }, 3_000);

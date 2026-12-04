@@ -2,11 +2,15 @@
 // Safety rules kept in this file (each has a test):
 //  * It can only READ. The only request that is not a GET is the token request, and only paths in READ_PATHS can be called. There is
 //    no order, modify or cancel path anywhere in this program.
-//  * The key (client_id and client_secret) lives only in the macOS Keychain ("jarvis-toss-id", "jarvis-toss-secret"). The token is kept
-//    in memory only. Neither is ever written to a file or a log, and neither appears in any reply.
+//  * The key (client_id and client_secret) is typed once on the Toss card, checked against Toss, and kept only in the macOS Keychain
+//    ("jarvis-toss-id", "jarvis-toss-secret"); on other systems in one file that only this user can read. The token is kept in memory only.
+//    The key is never logged and never appears in any reply, and once it is saved the page no longer shows any key field.
 //  * Only fields the screen needs are passed on. Account numbers never leave this file. Nothing here is offered to the MCP server.
 //  * One token per key: a new token cancels the old one, so there is exactly one issuer (this object) and it never loops on a revoke.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { userInfo } from 'node:os';
+import { dirname } from 'node:path';
 
 export const TOSS_BASE = 'https://openapi.tossinvest.com';
 export const TOSS_WS = 'wss://openapi-ws.tossinvest.com/ws/v1';
@@ -35,11 +39,57 @@ const MAX_WS_FRAME = 100_000;
 // ---------------------------------------------------------------- the key (Keychain)
 const sec = (args, timeout = 5000) => new Promise(res => execFile('security', args, { timeout }, (err, stdout) => res(err ? null : String(stdout))));
 const CRED = /^[\x21-\x7e]{8,200}$/;
-export async function keychainCreds(platform = process.platform) {
-  if (platform !== 'darwin') return null;
+export const validCred = v => typeof v === 'string' && CRED.test(v);
+const fileCreds = async file => {
+  try { const j = JSON.parse(await readFile(file, 'utf8')); return validCred(j?.id) && validCred(j?.secret) ? { id: j.id, secret: j.secret } : null; } catch { return null; }
+};
+export async function keychainCreds(platform = process.platform, file = null) {
+  if (platform !== 'darwin') return file ? fileCreds(file) : null;
   const [id, secret] = await Promise.all([sec(['find-generic-password', '-s', KEYCHAIN_ID, '-w']), sec(['find-generic-password', '-s', KEYCHAIN_SECRET, '-w'])]);
   const a = id?.trim(), b = secret?.trim();
-  return a && b && CRED.test(a) && CRED.test(b) ? { id: a, secret: b } : null;
+  return validCred(a) && validCred(b) ? { id: a, secret: b } : null;
+}
+/** `security -i` reads its commands from stdin, so the key never shows up in the process list. The value goes in as hex (-X): no quoting problems. */
+const securityShell = lines => new Promise(res => {
+  const child = spawn('security', ['-i'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  const timer = setTimeout(() => { child.kill(); res(false); }, 8000);
+  child.on('error', () => { clearTimeout(timer); res(false); });
+  child.on('close', code => { clearTimeout(timer); res(code === 0); });
+  child.stdin.on('error', () => {});
+  child.stdin.end(lines.join('\n') + '\n');
+});
+const toHex = v => Buffer.from(v, 'utf8').toString('hex');
+const accountName = () => { try { const u = userInfo().username; return /^[A-Za-z0-9._-]{1,64}$/.test(u) ? u : 'jarvis'; } catch { return 'jarvis'; } };
+const writeFileCreds = async (file, id, secret) => {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  await writeFile(tmp, JSON.stringify({ id, secret }), { mode: 0o600 }); // a new file: private from the first byte
+  await chmod(tmp, 0o600);
+  await rename(tmp, file);
+};
+const writeCreds = async (platform, file, shell, id, secret) => {
+  if (platform === 'darwin') { const a = accountName(); await shell([`add-generic-password -U -a ${a} -s ${KEYCHAIN_ID} -X ${toHex(id)}`, `add-generic-password -U -a ${a} -s ${KEYCHAIN_SECRET} -X ${toHex(secret)}`]); return true; }
+  if (file) { try { await writeFileCreds(file, id, secret); return true; } catch { return false; } }
+  return false;
+};
+/** Saves the key and reads it back; false when it could not be confirmed (then the previous key, if there was one, is put back). */
+export async function saveKeychainCreds(id, secret, { platform = process.platform, file = null, shell = securityShell, read = keychainCreds } = {}) {
+  if (!validCred(id) || !validCred(secret)) return false;
+  const prev = await read(platform, file).catch(() => null);
+  if (!(await writeCreds(platform, file, shell, id, secret))) return false;
+  const back = await read(platform, file).catch(() => null);
+  if (back && back.id === id && back.secret === secret) return true;
+  if (prev) await writeCreds(platform, file, shell, prev.id, prev.secret).catch(() => {}); // the id may have been written without the secret
+  return false;
+}
+/** Deletes the key (every item with those service names) and says whether it is really gone. */
+export async function deleteKeychainCreds({ platform = process.platform, file = null, run = sec, read = keychainCreds } = {}) {
+  if (platform === 'darwin') {
+    for (const svc of [KEYCHAIN_ID, KEYCHAIN_SECRET]) for (let i = 0; i < 6; i++) { if ((await run(['find-generic-password', '-s', svc])) === null) break; await run(['delete-generic-password', '-s', svc]); } // one call removes only the first match
+  } else if (file) await rm(file, { force: true }).catch(() => {});
+  const left = await read(platform, file).catch(() => null);
+  const stillThere = platform === 'darwin' ? (await run(['find-generic-password', '-s', KEYCHAIN_ID])) !== null || (await run(['find-generic-password', '-s', KEYCHAIN_SECRET])) !== null : !!left;
+  return !stillThere;
 }
 
 // ---------------------------------------------------------------- errors, in plain words (the server's own text is never shown)
@@ -78,16 +128,17 @@ function memo(now) {
     const hit = m.get(key);
     if (hit && (hit.pending || hit.at + ttl > now())) return hit.pending ?? Promise.resolve(hit.value);
     const entry = { at: now(), pending: null };
-    entry.pending = fn().then(v => { entry.value = v; entry.at = now(); entry.pending = null; return v; }, e => { m.delete(key); throw e; });
+    entry.pending = fn().then(v => { entry.value = v; entry.at = now(); entry.pending = null; return v; }, e => { if (m.get(key) === entry) m.delete(key); throw e; });
     m.set(key, entry);
     return entry.pending;
   };
+  run.clear = () => m.clear(); // pending ones too: when they finish they see they are no longer in the map and are not kept
   run.forget = key => { const e = m.get(key); if (e && !e.pending) m.delete(key); };
   return run;
 }
 
 /** `deps`: { creds(), fetchFn, now(), sleep(ms), WebSocketCtor, wsUrl, base } so tests replace the network, the clock and the key. */
-export function createToss({ creds = keychainCreds, fetchFn = fetch, now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)), WebSocketCtor = globalThis.WebSocket, wsUrl = TOSS_WS, base = TOSS_BASE, accountSeq = async () => null, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+export function createToss({ keyFile = null, creds = () => keychainCreds(process.platform, keyFile), saveCreds = (id, secret) => saveKeychainCreds(id, secret, { file: keyFile }), deleteCreds = () => deleteKeychainCreds({ file: keyFile }), fetchFn = fetch, now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)), WebSocketCtor = globalThis.WebSocket, wsUrl = TOSS_WS, base = TOSS_BASE, accountSeq = async () => null, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const cache = memo(now);
 
   // ---- one request at a time per rate-limit group, spaced so the published limits are kept
@@ -105,11 +156,16 @@ export function createToss({ creds = keychainCreds, fetchFn = fetch, now = () =>
   let revokes = []; // times of recent "someone else issued a token" cancellations
   let cooldownUntil = 0;
   let creds_ = null;
+  let connecting = false;
+  let epoch = 0; // bumped when the key is deleted, replaced or the page locks: work that started before that must not store anything
+  const stale = ep => { if (ep !== epoch) throw new TossError('nokey', '토스증권 키가 없습니다'); };
   async function getCreds() { creds_ = await creds(); return creds_; }
 
-  async function issue() {
+  async function issue(given = null) {
     if (now() < cooldownUntil) throw new TossError('revoked', '같은 키로 토큰을 발급하는 프로그램이 둘 이상이라 서로 끊고 있습니다. 한 곳에서만 쓰세요 (몇 분 뒤 다시 시도)');
-    const c = await getCreds();
+    const ep = epoch;
+    const c = given ?? await getCreds();
+    stale(ep);
     if (!c) throw new TossError('nokey', '토스증권 키가 없습니다');
     await gate('AUTH');
     let res;
@@ -121,6 +177,7 @@ export function createToss({ creds = keychainCreds, fetchFn = fetch, now = () =>
       });
     } catch { throw new TossError('network', '토스증권에 연결하지 못했습니다'); }
     const body = await readJson(res);
+    stale(ep);
     if (!res.ok) throw problemFor(res.status, codeOf(body) ?? (body?.error === 'invalid_client' ? 'invalid_client' : null));
     const value = body?.access_token;
     if (typeof value !== 'string' || !/^[\x21-\x7e]{10,4000}$/.test(value)) throw new TossError('other', '토스증권이 토큰을 주지 않았습니다');
@@ -150,6 +207,7 @@ export function createToss({ creds = keychainCreds, fetchFn = fetch, now = () =>
   /** GET one of READ_PATHS. Returns the `result` field. */
   async function get(path, { query = {}, account = null } = {}) {
     if (!READ_PATHS.has(path)) throw new Error('이 주소는 허용되지 않습니다'); // an unknown path is a programming error, never a request
+    const ep = epoch;
     for (let attempt = 0; attempt < 2; attempt++) {
       await gate(GROUP[path] ?? 'OTHER'); // the retry is a second request of the same group: it waits its turn too
       const t = await accessToken();
@@ -159,8 +217,9 @@ export function createToss({ creds = keychainCreds, fetchFn = fetch, now = () =>
       let res;
       try { res = await fetchFn(`${base}${path}${qs ? `?${qs}` : ''}`, { method: 'GET', redirect: 'error', headers, signal: AbortSignal.timeout(10000) }); }
       catch { throw new TossError('network', '토스증권에 연결하지 못했습니다'); }
-      if (res.ok) { const body = await readJson(res); return body?.result ?? null; }
+      if (res.ok) { const body = await readJson(res); stale(ep); return body?.result ?? null; }
       const code = codeOf(await readJson(res));
+      stale(ep);
       const mine = token && token.value === t.value; // only the token that failed is replaced: a newer one (made by a parallel call) is kept, or the calls would cancel each other's tokens
       if (res.status === 401 && attempt === 0 && (code === 'expired-token' || code === 'token-revoked' || code === 'invalid_token' || code === 'invalid-token')) {
         if (mine) { if (code === 'token-revoked') noteRevoked(); else token = null; }
@@ -399,6 +458,29 @@ export function createToss({ creds = keychainCreds, fetchFn = fetch, now = () =>
   }
 
   return {
+    /** The key typed on the page: checked with a real token request first, kept only when Toss accepts it. */
+    async connect(id, secret) {
+      if (!validCred(id) || !validCred(secret)) throw new TossError('creds', '키 형식이 맞지 않습니다 (공백 없이 8자 이상). 앞뒤 공백 없이 다시 넣어 보세요');
+      if (connecting) throw new TossError('other', '이미 확인하는 중입니다');
+      connecting = true;
+      const ep = epoch;
+      try {
+        cooldownUntil = 0; revokes = [];
+        const before = token;
+        const t = await issue({ id, secret }); // a wrong key or IP stops here and nothing is saved
+        if (!(await saveCreds(id, secret))) { token = before; throw new TossError('other', '키를 키체인에 저장하고 확인하지 못했습니다 (키체인 접근을 확인하세요). 이전에 저장된 키가 있으면 그대로 두었습니다'); }
+        if (ep !== epoch) { token = null; await deleteCreds(); throw new TossError('nokey', '키를 넣는 사이에 삭제 요청이 있어 저장하지 않았습니다'); } // a delete that ran meanwhile wins
+        epoch++; token = t; cache.clear(); nameBook.clear(); // work started with the old key is dropped
+        return { connected: true };
+      } finally { connecting = false; }
+    },
+    /** Deletes the saved key and everything held in memory; says so when the key could not be removed. */
+    async forget() {
+      epoch++; stopLive(); token = null; issuing = null; revokes = []; cooldownUntil = 0; cache.clear(); nameBook.clear(); live.events = [];
+      if (!(await deleteCreds())) throw new TossError('other', '저장된 키를 지우지 못했습니다 (키체인이 잠겨 있거나 같은 이름의 항목이 더 있을 수 있습니다). 키체인 접근 앱에서 jarvis-toss 항목을 지워 주세요');
+    },
+    /** The page was locked (logout): the connection and what it fetched go away, the saved key stays. */
+    lock() { epoch++; stopLive(); token = null; issuing = null; cache.clear(); live.events = []; },
     status: async () => { const c = await creds().catch(() => null); return { hasKey: !!c }; },
     _get: get, // for tests: the allow-list guard
     account, flow, market, liveView, stopLive,
