@@ -25,6 +25,7 @@
     <nav class="tabs" aria-label="화면" role="tablist">
       <button type="button" id="tab-home" class="tab on" role="tab" aria-selected="true">홈</button>
       <button type="button" id="tab-board" class="tab" role="tab" aria-selected="false">오더플로우 보드</button>
+      <button type="button" id="tab-toss" class="tab" role="tab" aria-selected="false">토스증권</button>
       <button type="button" id="tab-myinvest" class="tab" role="tab" aria-selected="false">MyInvest</button>
       <button type="button" id="tab-duo" class="tab" role="tab" aria-selected="false">Synapse</button>
       <div class="tools">
@@ -134,6 +135,13 @@
       </details>
     </section>
 
+    <section class="card wide" id="toss-sum" aria-labelledby="t-tsum">
+      <h2 id="t-tsum">토스증권 <span id="tsum-meta" class="hint"></span> <button type="button" id="to-toss" class="linkbtn">자세히 보기</button>
+        <label class="hint maskbox"><input type="checkbox" id="tsum-mask"> 금액 가리기</label></h2>
+      <div id="tsum-off" class="empty">토스증권 정보를 불러오는 중…</div>
+      <div id="tsum-body" hidden><div id="tsum-tiles" class="tiles"></div></div>
+    </section>
+
     <section class="card" aria-labelledby="t-next">
       <h2 id="t-next">내일 이어서 <span id="next-date" class="hint"></span></h2>
       <ul id="next" class="todo"></ul>
@@ -165,6 +173,8 @@
           <label>볼트 폴더 <input id="cfg-vault" placeholder="예: ~/claude-config/vault" /></label>
           <label>보드 주소 <input id="cfg-board" placeholder="http://localhost:5199" /></label>
           <label>MyInvest 주소 <input id="cfg-myinvest" placeholder="예: http://127.0.0.1:8765 또는 클라우드 주소" /></label>
+          <label>토스 중계 주소 <input id="cfg-tossrelay" placeholder="고정 IP 서버를 쓸 때만: http://127.0.0.1:5291 (끄려면 끄기)" /></label>
+          <label>토스 중계 토큰 <input id="cfg-tossrelaytoken" type="password" autocomplete="off" placeholder="서버의 relay-token 파일 내용 (중계를 쓸 때만)" /></label>
           <button type="submit">저장</button> <span id="cfg-msg" class="muted" role="status"></span>
         </form>
 
@@ -199,6 +209,84 @@
     </section>
   </main>
 
+  <main class="grid" id="view-toss" hidden aria-label="토스증권">
+    <section class="card wide" id="toss" aria-labelledby="t-toss">
+      <h2 id="t-toss">토스증권 · 내 계좌 <span id="toss-meta" class="hint"></span>
+        <label class="hint maskbox"><input type="checkbox" id="toss-mask"> 금액 가리기</label></h2>
+      <div id="toss-off" class="empty" hidden></div>
+      <div id="toss-body" hidden>
+        <div id="toss-tiles" class="tiles"></div>
+        <div id="toss-charts" class="three"></div>
+        <ul id="toss-rows" class="rows"></ul>
+        <h3>미체결 주문</h3><ul id="toss-open" class="rows"></ul>
+        <h3>방금 온 주문 알림 <span id="toss-live-state" class="hint"></span></h3><ul id="toss-events" class="rows"></ul>
+      </div>
+      <details class="how" id="toss-help" hidden>
+        <summary>토스증권 연결 (한 번만 입력)</summary>
+        <p>토스증권 앱 설정 &gt; Open API에서 받은 값을 여기에 한 번만 넣습니다. 토스에 실제로 접속해 확인한 뒤, 성공하면 이 컴퓨터의 키체인(맥) 또는 이 사용자만 읽을 수 있는 파일에 저장하고 이 입력칸은 사라집니다. 화면과 채팅에는 다시 나오지 않습니다.</p>
+        <form id="toss-keyform" autocomplete="off">
+          <label>client_id <input id="toss-key-id" type="text" autocomplete="off" spellcheck="false" maxlength="200" required></label>
+          <label>client_secret <input id="toss-key-secret" type="password" autocomplete="new-password" spellcheck="false" maxlength="200" required></label>
+          <button type="submit" id="toss-key-go">연결하고 저장</button> <span id="toss-key-msg" class="hint" role="status"></span>
+        </form>
+        <p>같은 설정 화면의 <b>허용 IP 관리</b>에 이 컴퓨터의 인터넷 IP를 먼저 등록해야 합니다 (집 IP가 바뀌면 다시 등록). 이 키로는 주문도 낼 수 있어서, 허브는 조회만 하도록 만들어져 있습니다. 키가 의심되면 토스증권에서 바로 폐기하세요. 같은 키로 다른 프로그램이 토큰을 발급하면 서로 끊어지니 한 곳에서만 쓰세요.</p>
+      </details>
+      <p class="hint" id="toss-saved" hidden>키가 저장되어 있습니다. <button type="button" id="toss-forget" class="linkbtn">키 삭제</button> <span id="toss-saved-msg" role="status"></span></p>
+    </section>
+
+    <section class="card wide" aria-labelledby="t-tasset">
+      <h2 id="t-tasset">자산 추이 <span id="tasset-meta" class="hint"></span> <button type="button" id="tasset-clear" class="linkbtn">기록 지우기</button></h2>
+      <div id="tasset-body"></div>
+      <p class="hint">이 컴퓨터에서 토스 카드를 열 때 하루에 한 번(그날 마지막 값) 총평가금액(해외 종목은 그때의 환율로 원화 환산)을 이 컴퓨터의 파일에만 남깁니다. 볼트·깃에는 올라가지 않습니다. 허브를 안 켠 날은 비어 있습니다.</p>
+    </section>
+
+    <section class="card wide" aria-labelledby="t-tcandle">
+      <h2 id="t-tcandle">종목 차트 <span id="tcandle-meta" class="hint"></span></h2>
+      <div class="chartbar">
+        <label>종목 <select id="tcandle-sym"></select></label>
+        <label>직접 입력 <input id="tcandle-input" placeholder="005930 / AAPL" maxlength="20" autocomplete="off" spellcheck="false" size="10"></label>
+        <span class="seg" id="tcandle-units" role="group" aria-label="봉 단위"><button type="button" data-iv="1m" aria-pressed="false">1분</button><button type="button" data-iv="3m" aria-pressed="false">3분</button><button type="button" data-iv="5m" aria-pressed="false">5분</button><button type="button" data-iv="10m" aria-pressed="false">10분</button><button type="button" data-iv="15m" aria-pressed="false">15분</button><button type="button" data-iv="30m" aria-pressed="false">30분</button><button type="button" data-iv="60m" aria-pressed="false">60분</button><button type="button" data-iv="1d" class="on" aria-pressed="true">일</button><button type="button" data-iv="1w" aria-pressed="false">주</button><button type="button" data-iv="1M" aria-pressed="false">월</button></span>
+      </div>
+      <div id="tcandle-body"><div class="empty">종목을 고르면 차트가 나옵니다</div></div>
+      <p class="hint">토스증권 시세. 토스는 1분봉과 일봉만 주기 때문에 3~60분봉은 1분봉(최근 약 1,000분)을, 주·월봉은 일봉(최근 약 5년)을 합쳐서 만듭니다. 분봉은 장 시작(한국 09:00, 미국 09:30) 기준으로 묶습니다. 빨강 상승 · 파랑 하락. 참고용이며 투자 권유가 아닙니다.</p>
+    </section>
+
+    <section class="card wide" aria-labelledby="t-tbt">
+      <h2 id="t-tbt">이동평균 백테스트 <span id="tbt-meta" class="hint"></span></h2>
+      <div class="chartbar">
+        <span class="hint">종목은 위 차트에서 고른 것</span>
+        <label>단기 <input id="tbt-short" type="number" min="1" max="399" step="1" value="20" size="4"></label>
+        <label>장기 <input id="tbt-long" type="number" min="2" max="400" step="1" value="60" size="4"></label>
+        <label>비용(bp) <input id="tbt-cost" type="number" min="0" max="1000" step="1" value="15" size="4"></label>
+        <button type="button" id="tbt-run">실행</button>
+      </div>
+      <div id="tbt-body"><div class="empty">설정을 고르고 실행을 누르세요</div></div>
+      <p class="hint">토스의 일봉(최대 약 4년)으로 계산합니다. 단기선이 장기선 위일 때 보유, 신호는 다음 날부터 적용, 매수·매도마다 비용을 뺍니다(비교용 "보유"도 처음 매수 비용을 냄). 종가 체결·세금·호가 단위는 무시합니다. <b>과거 계산일 뿐이고 주문은 나가지 않으며, 앞으로를 보장하지 않습니다.</b></p>
+    </section>
+
+    <section class="card wide" aria-labelledby="t-tflow">
+      <h2 id="t-tflow">토스증권 · 수급과 업종 <span id="tflow-meta" class="hint"></span></h2>
+      <div id="tflow-off" class="empty" hidden></div>
+      <div id="tflow-body" hidden>
+        <div id="tflow-tiles" class="tiles"></div>
+        <div id="tflow-inv" class="three"></div>
+        <h3>업종 상승률 상위 (1일)</h3><ul id="tflow-sectors" class="rows"></ul>
+      </div>
+    </section>
+
+    <section class="card wide" aria-labelledby="t-tins">
+      <h2 id="t-tins">수급 연결 <span id="tins-meta" class="hint"></span></h2>
+      <div id="tins-off" class="empty" hidden></div>
+      <div id="tins-body" hidden>
+        <h3>내 보유 종목과 수급</h3>
+        <ul id="tins-held" class="rows"></ul>
+        <h3>오더플로우 보드 ↔ 토스 수급</h3>
+        <div id="tins-board" class="three"></div>
+        <p class="hint">토스는 투자자별 순매수·순매도 <b>상위 5개</b>만 알려 줍니다. 목록에 없다고 거래가 없었다는 뜻은 아닙니다. 보드도 매집·분산 각 상위 5개만 가져오므로 "토스에만 있음"은 보드 상위 밖일 수도 있고, 보드 가격은 약 20분 늦어 기준 시각이 서로 다릅니다. 참고용이며 투자 권유가 아닙니다.</p>
+      </div>
+    </section>
+  </main>
+
   <div id="auth-lock" class="auth-overlay" hidden>
     <form id="auth-form" class="auth-card">
       <h2>🔐 자비스 허브 잠금</h2>
@@ -211,5 +299,7 @@
 
   <footer class="muted foot">자비스 허브 · 이 컴퓨터 안에서만 동작합니다 · 참고용이며 투자 권유가 아닙니다</footer>
   <script src="app.js"></script>
+  <script src="charts.js"></script>
+  <script src="toss.js"></script>
 </body>
 </html>
