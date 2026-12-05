@@ -28,11 +28,20 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 export const configPath = (env = process.env) =>
   env.JARVIS_CONFIG ?? join(env.JARVIS_HOME ?? (process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support', 'Jarvis') : join(homedir(), '.jarvis')), 'config.json');
 
+const configCache = new Map(); // file -> { mtimeMs, size, data }
 async function readConfig(file) {
   try {
+    const st = await stat(file);
+    const cached = configCache.get(file);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return { ...cached.data };
+    }
     const c = JSON.parse(await readFile(file, 'utf8'));
-    return typeof c === 'object' && c ? c : {};
+    const data = typeof c === 'object' && c ? c : {};
+    configCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, data });
+    return { ...data };
   } catch {
+    configCache.delete(file);
     return {};
   }
 }
@@ -42,6 +51,7 @@ async function writeConfig(file, c) {
   const tmp = `${file}.${process.pid}.tmp`;
   await writeFile(tmp, JSON.stringify(c, null, 2));
   await rename(tmp, file);
+  configCache.delete(file);
 }
 
 const tilde = p => (p && p.startsWith(homedir()) ? `~${p.slice(homedir().length)}` : p);
@@ -135,7 +145,12 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
     }
   }
 
+  let miHealthCache = null; // { url, expiresAt, result }
   async function myinvestHealth(rawUrl) {
+    const cur = now();
+    if (miHealthCache && miHealthCache.url === rawUrl && cur < miHealthCache.expiresAt) {
+      return miHealthCache.result;
+    }
     let remote = false;
     let healthUrl = null;
     try {
@@ -145,12 +160,15 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
     } catch {
       return { url: rawUrl, running: false, remote: false };
     }
+    let result;
     try {
       const r = await fetchFn(healthUrl, { signal: AbortSignal.timeout(2500) });
-      return { url: rawUrl, running: Boolean(r && r.ok), remote };
+      result = { url: rawUrl, running: Boolean(r && r.ok), remote };
     } catch {
-      return { url: rawUrl, running: false, remote };
+      result = { url: rawUrl, running: false, remote };
     }
+    miHealthCache = { url: rawUrl, expiresAt: cur + 15_000, result };
+    return result;
   }
 
   async function hub() {
@@ -342,6 +360,7 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
             const cleanMi = safeMyInvestUrl(body.myinvestUrl, null);
             if (cleanMi === null) return { status: 400, error: 'MyInvest 주소는 http:// 또는 https:// 형식이어야 하고, 허브 자신의 포트일 수 없습니다' };
             cfg.myinvestUrl = cleanMi;
+            miHealthCache = null;
           }
           let watchKr;
           if (Array.isArray(body.watchKr)) { watchKr = cleanStocks(body.watchKr); cfg.watchKr = watchKr; }
