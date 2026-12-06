@@ -234,6 +234,28 @@
       <p class="hint" id="toss-saved" hidden>키가 저장되어 있습니다. <button type="button" id="toss-forget" class="linkbtn">키 삭제</button> <span id="toss-saved-msg" role="status"></span></p>
     </section>
 
+    <section class="card wide" id="tlv-card" aria-labelledby="t-tlv" hidden>
+      <h2 id="t-tlv">종목 분석 <span id="tlv-meta" class="hint"></span> <button type="button" id="tlv-close" class="linkbtn">닫기</button></h2>
+      <div class="tlvtabs" id="tlv-tabs" role="tablist" aria-label="종목 분석 보기">
+        <button type="button" role="tab" id="tlt-chart" data-tab="chart" aria-selected="true" aria-controls="tlp-chart" tabindex="0">차트</button>
+        <button type="button" role="tab" id="tlt-levels" data-tab="levels" aria-selected="false" aria-controls="tlp-levels" tabindex="-1">기간별 가격선</button>
+        <button type="button" role="tab" id="tlt-styles" data-tab="styles" aria-selected="false" aria-controls="tlp-styles" tabindex="-1">투자자 규칙</button>
+      </div>
+      <div id="tlp-chart" role="tabpanel" aria-labelledby="tlt-chart">
+      <div id="tlv-chartbox" hidden>
+        <div class="tlvtools">
+          <span class="seg" id="tlv-hz" role="group" aria-label="차트에 그릴 기준선"><button type="button" data-hz="short" class="on" aria-pressed="true">단기 선</button><button type="button" data-hz="mid" aria-pressed="false">중기 선</button><button type="button" data-hz="long" aria-pressed="false">장기 선</button></span>
+          <label class="hint"><input type="checkbox" id="tlv-ma" checked> 이동평균 20·60·200일</label>
+          <span class="hint" id="tlv-live" role="status"></span>
+        </div>
+        <div id="tlv-chart"></div>
+        <p class="hint">차트: <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts™</a> · 토스 일봉 · 노랑 20일 / 파랑 60일 / 보라 200일 평균 · 굵은 실선은 기간 최고·최저, 점선은 "기간별 가격선" 탭의 값입니다. © TradingView, Inc.</p>
+      </div>
+      </div>
+      <div id="tlp-levels" role="tabpanel" aria-labelledby="tlt-levels" hidden><div id="tlv-body"></div></div>
+      <div id="tlp-styles" role="tabpanel" aria-labelledby="tlt-styles" hidden><div id="tlv-styles"></div></div>
+    </section>
+
     <section class="card wide" aria-labelledby="t-tasset">
       <h2 id="t-tasset">자산 추이 <span id="tasset-meta" class="hint"></span> <button type="button" id="tasset-clear" class="linkbtn">기록 지우기</button></h2>
       <div id="tasset-body"></div>
@@ -300,6 +322,7 @@
   <footer class="muted foot">자비스 허브 · 이 컴퓨터 안에서만 동작합니다 · 참고용이며 투자 권유가 아닙니다</footer>
   <script src="app.js"></script>
   <script src="charts.js"></script>
+  <script src="lightweight-charts.standalone.production.js"></script>
   <script src="toss.js"></script>
 </body>
 </html>

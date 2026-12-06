@@ -1,0 +1,226 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { computeStyles, simulate, RULES, COST_BP } from '../server/styles.mjs';
+
+const K = COST_BP / 10_000;
+const near = (a, b, why) => assert.ok(Math.abs(a - b) < 1e-9, `${why}: ${a} vs ${b}`);
+const day = i => new Date(Date.UTC(2025, 0, 1 + i)).toISOString().slice(0, 10);
+const rule = key => RULES.find(r => r.key === key);
+// a bar from [open, high, low, close, volume]
+const mk = list => list.map(([o, h, l, c, v = 1000], i) => ({ t: day(i), ms: Date.parse(day(i)), o, h, l, c, v }));
+const flat = n => Array.from({ length: n }, () => [100, 101, 99, 100]); // every true range is exactly 2
+const ret = (exit, entry) => (exit * (1 - K)) / (entry * (1 + K)) - 1;
+
+// ---- turtle by hand: 25 flat bars (N = 2), bar 25 breaks out, the order fills at bar 26's open
+test('turtle20 by hand: breakout close fills at the next open, stop = entry - 2 x N, a gap through the stop fills at the open', () => {
+  const b = mk([...flat(25), [101, 106, 100, 105], [106, 108, 105, 107], [107, 108, 106, 107], [100, 101, 89, 90]]);
+  const s = simulate(b, rule('turtle20'));
+  // N at the signal bar = (19 x 2 + TR 6) / 20 = 2.2; stop = 106 - 4.4 = 101.6 (not touched on bars 26, 27); bar 28 opens at 100, below the stop -> fills at the open
+  assert.equal(s.trades, 1); assert.equal(s.open, false); assert.equal(s.wins, 0);
+  near(s.avgRet, ret(100, 106), 'gap fill at the open'); near(s.total, ret(100, 106), 'total');
+  assert.equal(s.from, day(20)); assert.equal(s.to, day(28));
+});
+test('turtle20 by hand: exit when the close is below the lowest low of the previous 10 days, fills at the next open', () => {
+  const rows = [...flat(25), [101, 106, 100, 105], [106, 108, 105, 107]];
+  for (let k = 0; k < 9; k++) rows.push([107, 108, 105, 107]); // bars 27..35: lows of bars 26..35 are all 105
+  rows.push([107, 107, 103.5, 104]); // bar 36: close 104 < 105 -> exit signal; its low 103.5 stays above the stop 101.6
+  rows.push([103, 104, 102, 103]); // bar 37: the exit fills at this open (low 102 > 101.6)
+  const s = simulate(mk(rows), rule('turtle20'));
+  assert.equal(s.trades, 1); near(s.avgRet, ret(103, 106), 'exit at the next open');
+});
+test('a trade still held at the end is marked at the last close with the exit cost', () => {
+  const rows = [...flat(25), [101, 106, 100, 105], [106, 108, 105, 107], [107, 109, 106, 108]];
+  const s = simulate(mk(rows), rule('turtle20'));
+  assert.equal(s.trades, 1); assert.equal(s.open, true); near(s.avgRet, ret(108, 106), 'marked at the close');
+});
+
+// ---- darvas by hand: peak high 120 at bar 10, lowest low since 95, breakout close 121 at bar 69
+test('darvas by hand: box 95..120, entry at the next open, stop at the box bottom, a gap below it fills at the open', () => {
+  const rows = flat(70); rows[10] = [100, 120, 99, 100]; rows[30] = [100, 101, 95, 100]; rows[69] = [100, 122, 100, 121];
+  const bars = mk([...rows, [121, 123, 120, 122], [94, 95, 90, 92]]);
+  const st = computeStyles(bars.slice(0, 70)).styles.find(x => x.key === 'darvas');
+  assert.equal(st.signal, true); assert.match(st.conds[0].detail, /95 ~ 120/);
+  const s = simulate(bars, rule('darvas'));
+  assert.equal(s.trades, 1); near(s.avgRet, ret(94, 121), 'gap below the box bottom fills at the open');
+});
+test('darvas: a high that stood fewer than 3 bars is no box', () => {
+  const rows = flat(70); rows[67] = [100, 120, 99, 100]; rows[69] = [100, 122, 100, 121];
+  const st = computeStyles(mk(rows)).styles.find(x => x.key === 'darvas');
+  assert.equal(st.signal, false); assert.match(st.conds[0].detail, /없음/);
+});
+
+// ---- oneil by hand: volume exactly 1.5 x the 50-day average counts, one share less does not
+test('oneil by hand: breakout on 1.5x volume enters, the 7% stop fills at the stop price', () => {
+  const rows = flat(65).map(r => [...r, 1000]); rows.push([101, 106, 100, 105, 1500], [106, 108, 105, 107, 1000], [99.5, 100, 98, 99, 1000]);
+  const s = simulate(mk(rows), rule('oneil'));
+  assert.equal(s.trades, 1); near(s.avgRet, ret(106 * 0.93, 106), 'stop at 93 %'); // 98.58 is between the open 99.5 and the low 98
+  const weak = flat(65).map(r => [...r, 1000]); weak.push([101, 106, 100, 105, 1499]);
+  const st = computeStyles(mk(weak)).styles.find(x => x.key === 'oneil');
+  assert.equal(st.conds[0].ok, true); assert.equal(st.conds[1].ok, false); assert.equal(st.signal, false);
+});
+test('oneil without volume data is not computed, the others still are', () => {
+  const rows = mk(flat(70)); for (const b of rows) b.v = null;
+  const r = computeStyles(rows);
+  const o = r.styles.find(x => x.key === 'oneil'); assert.equal(o.ok, false); assert.match(o.reason, /거래량/);
+  assert.equal(r.styles.find(x => x.key === 'turtle20').ok, true);
+});
+
+// ---- minervini by hand: closes 100..399, highs +1 lows -1
+test('minervini by hand on a clean uptrend: all seven conditions hold', () => {
+  const bars = mk(Array.from({ length: 300 }, (_, i) => [100 + i, 101 + i, 99 + i, 100 + i]));
+  const m = computeStyles(bars).styles.find(x => x.key === 'minervini');
+  assert.equal(m.ok, true); assert.equal(m.of, 7); assert.equal(m.passed, 7); assert.equal(m.signal, true);
+  assert.match(m.conds[0].detail, /150일 324\.50 · 200일 299\.50/); assert.match(m.conds[2].detail, /277\.50 → 299\.50/); assert.match(m.conds[3].detail, /374\.50/);
+  assert.match(m.conds[5].detail, /52주 저가 149 대비 167\.8%/); assert.match(m.conds[6].detail, /52주 고가 400 대비 -0\.2%/);
+  near(m.levels.exit, 374.5, 'exit line = 50-day average');
+});
+test('minervini: a downtrend fails the average conditions; too few bars is said plainly', () => {
+  const down = mk(Array.from({ length: 300 }, (_, i) => [500 - i, 501 - i, 499 - i, 500 - i]));
+  const m = computeStyles(down).styles.find(x => x.key === 'minervini');
+  assert.equal(m.signal, false); assert.equal(m.conds[0].ok, false); assert.equal(m.conds[2].ok, false);
+  const short = computeStyles(mk(flat(100))).styles.find(x => x.key === 'minervini');
+  assert.equal(short.ok, false); assert.match(short.reason, /251개 이상 필요한데 100개뿐/);
+});
+
+// ---- levels and the 52-week ratio
+test('turtle levels by hand: trigger = highest high of the last 20 bars, stop = trigger - 2 N when no signal, exit line = lowest low of the last 10', () => {
+  const b = mk(flat(70)); const t = computeStyles(b).styles.find(x => x.key === 'turtle20');
+  assert.equal(t.signal, false); near(t.levels.trigger, 101, 'trigger'); near(t.levels.N, 2, 'N'); near(t.levels.stop, 97, 'stop'); near(t.levels.exit, 99, 'exit'); assert.equal(t.levels.stopFrom, 'trigger');
+});
+test('high52 is the close over the highest high of the last 250 bars; no entry rule, no history', () => {
+  const b = mk(Array.from({ length: 300 }, (_, i) => [100 + i, 101 + i, 99 + i, 100 + i]));
+  const h = computeStyles(b).styles.find(x => x.key === 'high52');
+  assert.equal(h.ok, true); near(h.ratio, 399 / 400, 'ratio'); assert.equal(h.high, 400); assert.equal(h.low, 149); assert.equal(h.sim, null);
+});
+test('computeStyles: too short is a plain sentence, input is not changed, unreadable rows are skipped', () => {
+  assert.throws(() => computeStyles(mk(flat(30))), /너무 짧습니다 \(30개, 최소 62개\)/);
+  const rows = Array.from({ length: 70 }, (_, i) => ({ t: day(i), o: 100, h: 101, l: 99, c: 100, v: 1000 })); const copy = JSON.stringify(rows);
+  rows.push({ t: 'x', c: 5 }); const copy2 = JSON.stringify(rows);
+  const r = computeStyles(rows); assert.equal(r.bars, 70); assert.equal(JSON.stringify(rows), copy2); assert.notEqual(copy, copy2);
+});
+
+// ---- an independent reference (arrays and explicit state, written apart from the module) on seeded random walks
+function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32); }
+function walk(seed, n) {
+  const r = rng(seed); let c = 100; const out = [];
+  for (let i = 0; i < n; i++) {
+    const o = c * (1 + (r() - 0.5) * 0.02); c = o * (1 + (r() - 0.46) * 0.04);
+    out.push({ t: day(i), ms: Date.parse(day(i)), o, h: Math.max(o, c) * (1 + r() * 0.01), l: Math.min(o, c) * (1 - r() * 0.01), c, v: Math.round(1000 * (0.5 + r() * (r() < 0.1 ? 4 : 1.5))) });
+  }
+  return out;
+}
+function reference(bars, key) {
+  const n = bars.length, C = bars.map(b => b.c), H = bars.map(b => b.h), L = bars.map(b => b.l), O = bars.map(b => b.o), V = bars.map(b => b.v);
+  const sum = a => a.reduce((x, y) => x + y, 0), sma = (i, m) => (i < m - 1 ? NaN : sum(C.slice(i - m + 1, i + 1)) / m);
+  const tr = i => Math.max(H[i] - L[i], Math.abs(H[i] - C[i - 1]), Math.abs(L[i] - C[i - 1])), N20 = i => sum(Array.from({ length: 20 }, (_, k) => tr(i - k))) / 20;
+  const hh = (a, b) => Math.max(...H.slice(a, b + 1)), ll = (a, b) => Math.min(...L.slice(a, b + 1));
+  const box = i => { const w = H.slice(i - 59, i + 1), top = Math.max(...w), j = i - 59 + w.indexOf(top); return i - j < 3 ? null : { top, bottom: ll(j + 1, i) }; };
+  let warm, enter, leave, stop;
+  if (key === 'turtle20' || key === 'turtle55') {
+    const a = key === 'turtle20' ? 20 : 55, b = key === 'turtle20' ? 10 : 20; warm = Math.max(a, b, 20);
+    enter = i => C[i] > hh(i - a, i - 1); leave = i => C[i] < ll(i - b, i - 1); stop = (i, p) => p - 2 * N20(i);
+  } else if (key === 'minervini') {
+    warm = 249;
+    enter = i => { const c = C[i], hi = hh(i - 249, i), lo = ll(i - 249, i); return c > sma(i, 150) && c > sma(i, 200) && sma(i, 150) > sma(i, 200) && sma(i, 200) > sma(i - 22, 200) && sma(i, 50) > sma(i, 150) && sma(i, 50) > sma(i, 200) && c > sma(i, 50) && c >= 1.3 * lo && c >= 0.75 * hi; };
+    leave = i => C[i] < sma(i, 50); stop = () => null;
+  } else if (key === 'darvas') {
+    warm = 60; enter = i => { const x = box(i - 1); return x !== null && C[i] > x.top; }; leave = i => { const x = box(i - 1); return x !== null && C[i] < x.bottom; };
+    stop = i => { const x = box(i - 1); return x === null ? null : x.bottom; };
+  } else {
+    warm = 60; enter = i => C[i] > hh(i - 60, i - 1) && V[i] >= 1.5 * (sum(V.slice(i - 50, i)) / 50); leave = i => C[i] < sma(i, 50); stop = (i, p) => p * 0.93;
+  }
+  const done = []; let held = null, buy = false, sell = false;
+  for (let i = warm; i < n; i++) {
+    if (buy && held === null) { held = { at: i, px: O[i], stopPx: stop(i - 1, O[i]) }; } buy = false;
+    if (held !== null) {
+      if (sell) { done.push({ at: held.at, out: i, r: (O[i] * (1 - K)) / (held.px * (1 + K)) - 1 }); held = null; }
+      else if (held.stopPx !== null && L[i] <= held.stopPx) { done.push({ at: held.at, out: i, r: (Math.min(O[i], held.stopPx) * (1 - K)) / (held.px * (1 + K)) - 1 }); held = null; }
+    }
+    sell = false;
+    if (held === null) buy = enter(i); else sell = leave(i);
+  }
+  if (held !== null) done.push({ at: held.at, out: n - 1, r: (C[n - 1] * (1 - K)) / (held.px * (1 + K)) - 1 });
+  return done;
+}
+test('simulate agrees with an independent reference on 60 seeded random walks (all five rules), and the walks really trade', () => {
+  const seen = {};
+  for (let seed = 1; seed <= 60; seed++) {
+    const bars = walk(seed * 7919, 700);
+    for (const key of ['turtle20', 'turtle55', 'minervini', 'darvas', 'oneil']) {
+      const got = simulate(bars, rule(key)), want = reference(bars, key);
+      assert.equal(got.trades, want.length, `${key} seed ${seed}: trade count`);
+      let total = 1; for (const t of want) total *= 1 + t.r;
+      near(got.total, total - 1, `${key} seed ${seed}: total`);
+      if (want.length) { near(got.avgRet, want.reduce((a, t) => a + t.r, 0) / want.length, `${key} seed ${seed}: average`); near(got.worst, Math.min(...want.map(t => t.r)), `${key} seed ${seed}: worst`); assert.equal(got.wins, want.filter(t => t.r > 0).length); }
+      seen[key] = (seen[key] ?? 0) + want.length;
+    }
+  }
+  for (const key of ['turtle20', 'turtle55', 'minervini', 'darvas', 'oneil']) assert.ok(seen[key] >= 20, `${key} traded only ${seen[key]} times over all walks`);
+});
+test('simulate: stats on few trades are flagged as not enough, buy and hold pays the entry cost', () => {
+  const rows = [...flat(25), [101, 106, 100, 105], [106, 108, 105, 107], [107, 109, 106, 108]];
+  const s = simulate(mk(rows), rule('turtle20'));
+  assert.equal(s.enough, false); near(s.hold, (108 * (1 - K)) / (100 * (1 + K)) - 1, 'hold from the close of the first usable day (bar 20)');
+});
+
+// ---- boundaries: a close that only EQUALS the line is not a breakout / not an exit; a low that touches the stop stops it
+test('turtle: a close equal to the previous 20-day high is no breakout; a close equal to the previous 10-day low is no exit', () => {
+  const eq = simulate(mk([...flat(25), [100, 101, 99, 101], ...flat(3)]), rule('turtle20'));
+  assert.equal(eq.trades, 0);
+  const rows = [...flat(25), [101, 106, 100, 105], [106, 108, 105, 107]];
+  for (let k = 0; k < 9; k++) rows.push([107, 108, 105, 107]);
+  rows.push([107, 107, 105.5, 105], [103, 104, 102, 103]); // close 105 == the lowest low 105 of the previous 10 bars: still held
+  const s = simulate(mk(rows), rule('turtle20'));
+  assert.equal(s.trades, 1); assert.equal(s.open, true); near(s.avgRet, ret(103, 106), 'marked at the last close 103');
+});
+test('darvas: a low that only touches the box bottom stops the trade at the bottom; of equal highs the first one makes the box', () => {
+  const rows = flat(70); rows[10] = [100, 120, 99, 100]; rows[30] = [100, 101, 95, 100]; rows[69] = [100, 122, 100, 121];
+  const s = simulate(mk([...rows, [121, 123, 95, 122]]), rule('darvas'));
+  assert.equal(s.trades, 1); near(s.avgRet, ret(95, 121), 'low == stop fills at the stop');
+  const tie = flat(70); tie[10] = [100, 120, 99, 100]; tie[15] = [100, 101, 95, 100]; tie[20] = [100, 120, 99, 100]; tie[69] = [100, 122, 100, 121];
+  assert.match(computeStyles(mk(tie)).styles.find(x => x.key === 'darvas').conds[0].detail, /95 ~ 120/);
+});
+test('minervini boundaries: the 200-day average equal to 22 bars ago is not rising; a close exactly 75 % of the 52-week high counts', () => {
+  const closes = Array.from({ length: 260 }, (_, i) => (i < 38 ? 150 : i < 60 ? 210 : i < 110 ? 100 : i < 238 ? 200 : 210));
+  const m = computeStyles(mk(closes.map(c => [c, c + 1, c - 1, c]))).styles.find(x => x.key === 'minervini');
+  assert.deepEqual(m.conds.map(c => c.ok), [true, true, false, true, true, true, true]); // only "rising" fails: 4620 - 4620 over 200 days is exactly 0
+  const rows = Array.from({ length: 300 }, () => [300, 301, 299, 300]); rows[100] = [300, 400, 299, 300];
+  assert.equal(computeStyles(mk(rows)).styles.find(x => x.key === 'minervini').conds[6].ok, true);
+  const low = Array.from({ length: 300 }, () => [285, 286, 284, 285]); low[100] = [285, 400, 284, 285]; // 285 is 71.25 % of 400
+  assert.equal(computeStyles(mk(low)).styles.find(x => x.key === 'minervini').conds[6].ok, false);
+});
+test('turtle levels include today: trigger = highest high and exit line = lowest low of the last bars with today counted', () => {
+  const rows = flat(70); rows[69] = [100, 105, 97, 100];
+  const t = computeStyles(mk(rows)).styles.find(x => x.key === 'turtle20');
+  near(t.levels.trigger, 105, 'trigger'); near(t.levels.exit, 97, 'exit'); near(t.levels.N, 2.3, 'N'); near(t.levels.stop, 105 - 4.6, 'stop');
+});
+test('oneil: the base is the previous 60 bars, not 59', () => {
+  const rows = flat(71).map(r => [...r, 1000]); rows[10] = [100, 104, 99, 100, 1000]; rows[70] = [101, 103.5, 100, 103, 1500];
+  const o = computeStyles(mk(rows)).styles.find(x => x.key === 'oneil');
+  assert.equal(o.conds[0].ok, false); assert.match(o.conds[0].detail, /104/);
+});
+
+test('an exit signal sells at the next open even when that day the low also touches the stop', () => {
+  const rows = [...flat(25), [101, 106, 100, 105], [106, 108, 105, 107]];
+  for (let k = 0; k < 9; k++) rows.push([107, 108, 105, 107]);
+  rows.push([107, 107, 103.5, 104]); // close 104 < 105: exit signal
+  rows.push([104, 104, 100, 101]); // the low 100 is below the stop 101.6, but the order is "sell at the open" 104
+  const s = simulate(mk(rows), rule('turtle20'));
+  assert.equal(s.trades, 1); near(s.avgRet, ret(104, 106), 'sold at the open, not at the stop');
+});
+test('darvas on the breakout day shows the box that was broken (the one the stop uses); without a signal it shows the box of today', () => {
+  const rows = flat(70); rows[10] = [100, 120, 99, 100]; rows[30] = [100, 101, 95, 100]; rows[69] = [100, 122, 100, 121];
+  const d = computeStyles(mk(rows)).styles.find(x => x.key === 'darvas');
+  assert.equal(d.signal, true); near(d.levels.top, 120, 'top'); near(d.levels.bottom, 95, 'bottom'); near(d.levels.stop, 95, 'stop'); assert.equal(d.levels.broken, true);
+  const quiet = flat(70); quiet[10] = [100, 120, 99, 100]; quiet[30] = [100, 101, 95, 100];
+  const q = computeStyles(mk(quiet)).styles.find(x => x.key === 'darvas');
+  assert.equal(q.signal, false); near(q.levels.top, 120, 'top'); near(q.levels.bottom, 95, 'bottom'); assert.equal(q.levels.broken, false);
+});
+test('oneil needs volume in the latest 51 bars, not just somewhere', () => {
+  const rows = mk(flat(80)); rows[79].v = null;
+  assert.equal(computeStyles(rows).styles.find(x => x.key === 'oneil').ok, false);
+  const mid = mk(flat(80)); mid[40].v = null; // inside the last 51 bars, not the newest
+  assert.equal(computeStyles(mid).styles.find(x => x.key === 'oneil').ok, false);
+  const old = mk(flat(80)); for (let i = 0; i < 20; i++) old[i].v = null;
+  assert.equal(computeStyles(old).styles.find(x => x.key === 'oneil').ok, true);
+});

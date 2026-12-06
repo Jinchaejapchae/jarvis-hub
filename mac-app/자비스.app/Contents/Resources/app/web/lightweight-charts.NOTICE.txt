@@ -1,0 +1,6 @@
+TradingView Lightweight Charts(TM) v5.3.0
+Copyright (c) 2026 TradingView, Inc.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Product page: https://www.tradingview.com/ (the chart shows its TradingView attribution link; do not hide it)
+Source: npm package "lightweight-charts@5.3.0", file dist/lightweight-charts.standalone.production.js, unmodified.
+npm integrity: sha512-w16fu2/FteUkIJdgc9G2tOCKs1fwFSqnqF8+kMgHGv0uGIfcfpEJhziSaQbML1yrkbeg4nQXV3msjmhBzhLNhw==
