@@ -12,6 +12,10 @@
 //  darvas              : box top = highest high of the previous 60 bars if it stood unbroken for at least 3 bars, box bottom = lowest low since that high.
 //                        Enter on a close above the top (구현), stop = the bottom of the box that stood before the breakout bar, exit on a close below the box bottom of the previous bar.
 //  oneil               : breakout (close above the highest high of the previous 60 bars) on volume at least 1.5 x the previous 50-day average volume; stop 7 % below the entry; exit on a close below the 50-day average (구현).
+//  channel5 / channel10: a parallel channel in the spirit of two "빗각" videos (a hand-drawn parallel channel; the videos give NO numbers, so everything below is this program's own 구현):
+//                        swing high = a bar whose high is at least every high of the K bars before it and above every high of the K bars after it (K = 5 / 10), known only K bars later;
+//                        upper line = through the last two such swing highs (not older than 150 bars); lower line = parallel to it through the lowest point between them (lows, measured from the upper line).
+//                        Enter when the close crosses above the upper line (the day before it was on or below); exit when the close falls below the lower line. No stop. Lines are redrawn every bar from the data up to that bar.
 //  high52              : close / 52-week high only. Ranking against other stocks (the published study) is not possible with one stock, so there is no entry rule and no history.
 // Cost: 15 bp on each side is a flat assumption standing for fees and taxes together (a Korean sales tax falls on the sale only), not an exact figure.
 // Fills: yesterday's exit signal sells at today's open before the stop is looked at; a stop touched by the low fills at the stop price, or at the open when the day opened below it.
@@ -30,6 +34,44 @@ function atrAt(bars, i, len = 20) { // plain mean of the len true ranges that en
   const tr = [];
   for (let k = i - len + 1; k <= i; k++) tr.push(Math.max(bars[k].h - bars[k].l, Math.abs(bars[k].h - bars[k - 1].c), Math.abs(bars[k].l - bars[k - 1].c)));
   return mean(tr);
+}
+// ---- parallel channel (구현): only bars up to i are used, a swing high is known K bars after it happened
+const CHANNEL_LOOK = 150;
+const swingCache = new WeakMap();
+function swingHighs(bars, K) {
+  let m = swingCache.get(bars); if (!m) swingCache.set(bars, m = new Map());
+  if (m.has(K)) return m.get(K);
+  const out = [];
+  for (let p = K; p + K < bars.length; p++) {
+    let ok = true;
+    for (let k = 1; k <= K && ok; k++) if (bars[p - k].h > bars[p].h || bars[p + k].h >= bars[p].h) ok = false;
+    if (ok) out.push(p);
+  }
+  m.set(K, out); return out;
+}
+function channelAt(bars, i, K) {
+  const ps = swingHighs(bars, K); let e = ps.length - 1;
+  while (e >= 0 && ps[e] + K > i) e--; // not yet confirmed at bar i
+  if (e < 1 || ps[e - 1] < i - CHANNEL_LOOK) return null;
+  const p1 = ps[e - 1], p2 = ps[e], h1 = bars[p1].h, h2 = bars[p2].h, slope = (h2 - h1) / (p2 - p1);
+  let d = Infinity; for (let k = p1; k <= p2; k++) d = Math.min(d, bars[k].l - (h1 + slope * (k - p1)));
+  if (!(d < 0)) return null; // no width: nothing to call a channel
+  const upper = x => h1 + slope * (x - p1);
+  return { p1, p2, h1, h2, slope, width: -d, upper, lower: x => upper(x) + d, mid: x => upper(x) + d / 2 };
+}
+function channelRule(key, label, K) {
+  return {
+    key, label, source: '구현 · 영상에는 수치 규칙이 없고 스윙 고점 정의(앞뒤 ' + K + '봉)·돌파·청산 기준은 이 프로그램이 정함', warmup: 60, volume: false, K,
+    conds: (i, bars) => {
+      const ch = channelAt(bars, i, K), up = ch ? ch.upper(i) : NaN;
+      return [
+        cond('확인된 스윙 고점 두 개로 평행 채널이 만들어진다', ch !== null, ch ? `고점 ${bars[ch.p1].t} ${r2(ch.h1)} · ${bars[ch.p2].t} ${r2(ch.h2)}, 채널 폭 ${r2(ch.width)}` : `최근 ${CHANNEL_LOOK}봉 안에 확인된 스윙 고점이 2개 미만이거나 폭이 없음`),
+        cond('종가가 위쪽 선을 막 넘었다(전날 종가는 선 위가 아니었음)', ch !== null && bars[i].c > up && bars[i - 1].c <= ch.upper(i - 1), ch ? `위쪽 선 ${r2(up)}` : ''),
+      ];
+    },
+    exit: (i, bars) => { const ch = channelAt(bars, i, K); return ch !== null && bars[i].c < ch.lower(i); },
+    stop: () => null,
+  };
 }
 const cond = (label, ok, detail) => ({ label, ok, detail });
 const r2 = v => String(Math.round(v * 100) / 100); // prices in a sentence: at most two decimals
@@ -77,6 +119,8 @@ export const RULES = [
     exit(i, bars) { const bx = this.box(i - 1, bars); return bx !== null && bars[i].c < bx.bottom; },
     stop(i, entryPx, bars) { const bx = this.box(i - 1, bars); return bx === null ? null : bx.bottom; }, // the box that stood before the breakout bar i
   },
+  channelRule('channel5', '평행 채널 돌파 (스윙 5봉, 구현)', 5),
+  channelRule('channel10', '평행 채널 돌파 (스윙 10봉, 구현)', 10),
   {
     key: 'oneil', label: '오닐식 돌파(가격·거래량)', source: '2차 · 7% 손절·거래량 1.5배는 2차 요약, 50일선 청산은 구현', warmup: 60, volume: true,
     conds: (i, bars) => {
@@ -142,6 +186,9 @@ export function computeStyles(rows) {
     } else if (rule.key === 'darvas') {
       const bx = rule.box(signal ? i - 1 : i, bars); // on a breakout day today's high is the new top: show the box that was broken, which is the one the rule's stop uses
       if (bx) { L.top = bx.top; L.bottom = bx.bottom; L.trigger = bx.top; L.stop = bx.bottom; L.broken = signal; }
+    } else if (rule.key === 'channel5' || rule.key === 'channel10') {
+      const ch = channelAt(bars, i, rule.K);
+      if (ch) { L.trigger = ch.upper(i + 1); L.mid = ch.mid(i + 1); L.exit = ch.lower(i + 1); L.from = bars[ch.p1].t; L.to = bars[ch.p2].t; L.width = ch.width; } // the lines as they run one bar after today
     } else if (rule.key === 'oneil') {
       L.trigger = maxHigh(bars, i - 59, i); L.stop = (signal ? price : L.trigger) * 0.93; L.exit = ma(bars, i, 50); L.stopFrom = signal ? 'close' : 'trigger';
     }

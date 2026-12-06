@@ -1250,7 +1250,7 @@ test('styles route: needs x-jarvis, reads daily bars only, says in plain words w
   const get = (p, h = { 'x-jarvis': '1' }) => fetch(`http://127.0.0.1:${port}${p}`, { headers: h });
   assert.equal((await get('/api/toss/styles?symbol=005930', {})).status, 403);
   const text = await (await get('/api/toss/styles?symbol=005930')).text(), r = JSON.parse(text);
-  assert.equal(r.ok, true); assert.equal(r.bars, 200); assert.deepEqual(r.styles.map(x => x.key), ['turtle20', 'turtle55', 'minervini', 'darvas', 'oneil', 'high52']);
+  assert.equal(r.ok, true); assert.equal(r.bars, 200); assert.deepEqual(r.styles.map(x => x.key), ['turtle20', 'turtle55', 'minervini', 'darvas', 'channel5', 'channel10', 'oneil', 'high52']);
   const by = k => r.styles.find(x => x.key === k);
   assert.equal(by('turtle20').ok, true); assert.equal(by('turtle20').conds.length, 1); assert.equal(by('oneil').ok, true);
   assert.equal(by('minervini').ok, false); assert.match(by('minervini').reason, /251개 이상 필요한데 200개뿐/);

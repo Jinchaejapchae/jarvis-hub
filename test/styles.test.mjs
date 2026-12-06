@@ -126,6 +126,15 @@ function reference(bars, key) {
   } else if (key === 'darvas') {
     warm = 60; enter = i => { const x = box(i - 1); return x !== null && C[i] > x.top; }; leave = i => { const x = box(i - 1); return x !== null && C[i] < x.bottom; };
     stop = i => { const x = box(i - 1); return x === null ? null : x.bottom; };
+  } else if (key === 'channel5' || key === 'channel10') {
+    const K = key === 'channel5' ? 5 : 10; warm = 60;
+    const chan = i => { // written apart from the module: swing highs by window comparison, the last two that are confirmed by bar i
+      const ps = []; for (let p = K; p <= i - K; p++) if (Math.max(...H.slice(p - K, p)) <= H[p] && Math.max(...H.slice(p + 1, p + K + 1)) < H[p]) ps.push(p);
+      if (ps.length < 2) return null; const p1 = ps[ps.length - 2], p2 = ps[ps.length - 1]; if (p1 < i - 150) return null;
+      const sl = (H[p2] - H[p1]) / (p2 - p1), up = x => H[p1] + sl * (x - p1); let off = 0; for (let k = p1; k <= p2; k++) off = Math.min(off, L[k] - up(k));
+      return off < 0 ? { up, low: x => up(x) + off } : null;
+    };
+    enter = i => { const c = chan(i); return c !== null && C[i] > c.up(i) && C[i - 1] <= c.up(i - 1); }; leave = i => { const c = chan(i); return c !== null && C[i] < c.low(i); }; stop = () => null;
   } else {
     warm = 60; enter = i => C[i] > hh(i - 60, i - 1) && V[i] >= 1.5 * (sum(V.slice(i - 50, i)) / 50); leave = i => C[i] < sma(i, 50); stop = (i, p) => p * 0.93;
   }
@@ -142,11 +151,11 @@ function reference(bars, key) {
   if (held !== null) done.push({ at: held.at, out: n - 1, r: (C[n - 1] * (1 - K)) / (held.px * (1 + K)) - 1 });
   return done;
 }
-test('simulate agrees with an independent reference on 60 seeded random walks (all five rules), and the walks really trade', () => {
+test('simulate agrees with an independent reference on 60 seeded random walks (all seven rules), and the walks really trade', () => {
   const seen = {};
   for (let seed = 1; seed <= 60; seed++) {
     const bars = walk(seed * 7919, 700);
-    for (const key of ['turtle20', 'turtle55', 'minervini', 'darvas', 'oneil']) {
+    for (const key of ['turtle20', 'turtle55', 'minervini', 'darvas', 'channel5', 'channel10', 'oneil']) {
       const got = simulate(bars, rule(key)), want = reference(bars, key);
       assert.equal(got.trades, want.length, `${key} seed ${seed}: trade count`);
       let total = 1; for (const t of want) total *= 1 + t.r;
@@ -155,7 +164,7 @@ test('simulate agrees with an independent reference on 60 seeded random walks (a
       seen[key] = (seen[key] ?? 0) + want.length;
     }
   }
-  for (const key of ['turtle20', 'turtle55', 'minervini', 'darvas', 'oneil']) assert.ok(seen[key] >= 20, `${key} traded only ${seen[key]} times over all walks`);
+  for (const key of ['turtle20', 'turtle55', 'minervini', 'darvas', 'channel5', 'channel10', 'oneil']) assert.ok(seen[key] >= 20, `${key} traded only ${seen[key]} times over all walks`);
 });
 test('simulate: stats on few trades are flagged as not enough, buy and hold pays the entry cost', () => {
   const rows = [...flat(25), [101, 106, 100, 105], [106, 108, 105, 107], [107, 109, 106, 108]];
@@ -223,4 +232,61 @@ test('oneil needs volume in the latest 51 bars, not just somewhere', () => {
   assert.equal(computeStyles(mid).styles.find(x => x.key === 'oneil').ok, false);
   const old = mk(flat(80)); for (let i = 0; i < 20; i++) old[i].v = null;
   assert.equal(computeStyles(old).styles.find(x => x.key === 'oneil').ok, true);
+});
+
+// ---- parallel channel (구현), by hand. K = 2. Highs peak at bar 10 (120) and bar 20 (130); the lowest low between them is 90 at bar 15.
+function chanBars() {
+  const rows = [];
+  for (let i = 0; i < 70; i++) rows.push([100, 105, 95, 100]);
+  rows[10] = [100, 120, 98, 110]; rows[20] = [110, 130, 100, 115]; rows[15] = [100, 104, 90, 95];
+  for (const k of [8, 9, 11, 12, 18, 19, 21, 22]) rows[k] = [100, 106, 96, 100]; // below both peaks, so each is a swing high only at 10 and 20
+  return rows;
+}
+const rule2 = key => ({ ...RULES.find(r => r.key === key), K: 2 });
+test('channel by hand: upper line through (10,120) and (20,130), lower parallel through the lowest low between them, mid halfway', () => {
+  const st = computeStyles(mk(chanBars())).styles.find(x => x.key === 'channel5');
+  // with K = 5 bar 10 and 20 are swing highs only if every neighbour within 5 bars is lower: bars 5..9 and 11..15 have highs <= 106, 15..25 too
+  assert.equal(st.ok, true);
+  const L = st.levels, slope = 10 / 10, d = 90 - (120 + slope * 5); // lowest low relative to the upper line is at bar 15
+  near(L.trigger, 120 + slope * (70 - 10), 'upper line one bar after the last bar (bar 70)'); near(L.exit, L.trigger + d, 'lower line'); near(L.mid, L.trigger + d / 2, 'middle line');
+  assert.equal(L.from, day(10)); assert.equal(L.to, day(20));
+});
+test('channel: the peak at bar 20 is a swing high only from bar 25 on (K = 5); at bar 24 there is no channel yet, at bar 25 there is', () => {
+  const bars = mk(chanBars()), r = rule('channel5');
+  assert.equal(r.conds(24, bars)[0].ok, false); assert.equal(r.conds(25, bars)[0].ok, true);
+});
+test('channel has no look-ahead: the conditions at bar i are the same on the whole series and on the series cut at i', () => {
+  for (const seed of [3, 11, 29]) {
+    const bars = walk(seed * 104729, 400);
+    for (const key of ['channel5', 'channel10']) {
+      const r = rule(key);
+      for (let i = r.warmup; i < 400; i += 7) {
+        const a = r.conds(i, bars).map(c => c.ok), b = r.conds(i, bars.slice(0, i + 1)).map(c => c.ok);
+        assert.deepEqual(a, b, `${key} seed ${seed} bar ${i}`);
+        assert.equal(r.exit(i, bars), r.exit(i, bars.slice(0, i + 1)), `${key} seed ${seed} bar ${i} exit`);
+      }
+    }
+  }
+});
+test('channel by hand: a fresh cross above the upper line (150 -> 190 at bar 80) buys at the next open, a close below the lower line sells at the next open', () => {
+  const rows = chanBars(); while (rows.length < 130) rows.push([61, 62, 60, 61]);
+  for (let i = 70; i < 80; i++) rows[i] = [100, 105, 95, 100];
+  rows[80] = [185, 230, 184, 225]; rows[81] = [226, 228, 224, 227]; rows[82] = [227, 229, 225, 228]; rows[83] = [100, 101, 59, 60]; rows[84] = [61, 62, 60, 61];
+  // upper(80) = 120 + 70 = 190 < close 225 and upper(79) = 189 >= close 100; lower(83) = 120 + 73 - 35 = 158 > close 60
+  const s = simulate(mk(rows), rule('channel5'));
+  assert.equal(s.trades, 1); assert.equal(s.open, false); near(s.avgRet, ret(61, 226), 'buy at bar 81 open 226, sell at bar 84 open 61');
+});
+test('channel: a close that stays on the upper line is no new cross (entry only on the first bar above it)', () => {
+  const rows = chanBars(); while (rows.length < 130) rows.push([100, 105, 95, 100]);
+  for (let i = 70; i < 80; i++) rows[i] = [100, 105, 95, 100];
+  rows[80] = [195, 200, 194, 195]; rows[81] = [195, 200, 194, 196]; // upper(80) = 190, upper(81) = 191: bar 81 is above the line again but not a fresh cross
+  const r = rule('channel5'), bars = mk(rows);
+  assert.equal(r.conds(80, bars)[1].ok, true); assert.equal(r.conds(81, bars)[1].ok, false);
+});
+test('channel: with no confirmed swing highs there is no channel and no signal; levels are empty', () => {
+  const st = computeStyles(mk(flat(80))).styles.find(x => x.key === 'channel5');
+  assert.equal(st.ok, true); assert.equal(st.signal, false); assert.equal(st.levels.trigger, undefined); assert.equal(st.conds[0].ok, false);
+});
+test('channel rules say they are the program\'s own definition', () => {
+  for (const k of ['channel5', 'channel10']) assert.match(rule(k).source, /구현/);
 });
