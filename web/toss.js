@@ -419,8 +419,8 @@ async function openLevels(sym) {
 function renderStyles() {
   const box = $('tlv-styles'); clear(box);
   const d = lvStyles; if (!lvSym || !d) return;
-  box.append(el('h3', '', '유명 투자자 규칙으로 점검'));
-  box.append(el('p', 'hint', '투자자 본인의 의견이 아닙니다. 공개된 매매 규칙(가격·거래량으로 계산되는 것만)을 이 종목의 일봉에 기계적으로 대 본 결과입니다. 기준값이 출처마다 다른 규칙은 그렇다고 적었고, 이 투자자들의 방식을 주식에서 독립적으로 다시 검증한 연구는 확인하지 못했습니다(52주 고가 근접도만 학술 논문이 있음).'));
+  box.append(el('h3', '', '투자자 규칙 · 구현 규칙으로 점검'));
+  box.append(el('p', 'hint', '투자자 본인의 의견이 아닙니다. 이름에 "(구현)"이 붙은 평행 채널 규칙은 유튜브 영상 두 편의 눈으로 긋는 방식을 이 프로그램이 숫자로 정한 것이고, 나머지는 공개된 매매 규칙(가격·거래량으로 계산되는 것만)을 이 종목의 일봉에 기계적으로 대 본 결과입니다. 기준값이 출처마다 다른 규칙은 그렇다고 적었고, 이 투자자들의 방식을 주식에서 독립적으로 다시 검증한 연구는 확인하지 못했습니다(52주 고가 근접도만 학술 논문이 있음).'));
   if (d.ok !== true) { box.append(el('div', 'empty', typeof d.error === 'string' ? d.error : '계산하지 못했습니다')); return; }
   const cur = d.currency ?? tossAcct?.items?.find(x => x.symbol === lvSym)?.currency ?? (/^[0-9][0-9A-Z]{5}$/.test(lvSym) ? 'KRW' : 'USD'), M = n => lvMoney(n, cur);
   box.append(el('p', 'hint', `기준일 ${d.asOf} (토스 일봉의 마지막 봉) · 일봉 ${d.bars}개. 마지막 봉이 장중 봉이면 종가·거래량이 중간값일 수 있습니다.`));
@@ -437,7 +437,7 @@ function renderStyles() {
     if (s.key === 'turtle20' || s.key === 'turtle55') inner.append(el('p', '', `돌파선(종가가 이 가격을 넘으면 신호) ${M(L.trigger)} · 손절 ${M(L.stop)} (${L.stopFrom === 'close' ? '오늘 종가' : '돌파선'} 기준 − 2×N, N=20일 평균 변동폭 ${M(L.N)}) · 청산선(종가가 이 아래면 청산) ${M(L.exit)}`));
     else if (s.key === 'minervini') inner.append(el('p', '', `이 템플릿은 종목을 고르는 조건이라 진입 가격이 따로 없습니다. 아래 이력은 "조건이 모두 맞는 날 다음 시가에 산다"고 정해서 계산한 것이고(구현 정의), 청산선은 50일 평균 ${M(L.exit)}입니다. 원래 조건에 있는 상대강도 순위는 전 종목 자료가 필요해 뺐습니다.`));
     else if (s.key === 'darvas') inner.append(el('p', '', fin(L.top) ? `${L.broken ? '종가가 넘은 박스' : '지금 박스'}: ${M(L.bottom)} ~ ${M(L.top)} · ${L.broken ? '손절은 이 박스의 하단' : '종가가 상단을 넘으면 신호, 손절은 박스 하단'}` : '지금은 3봉 이상 유지된 직전 60일 고점이 없어 박스가 없습니다'));
-    else if (s.key === 'channel5' || s.key === 'channel10') inner.append(el('p', '', fin(L.trigger) ? `지금 채널(스윙 고점 ${L.from} · ${L.to}를 지나는 위쪽 선과 평행한 아래쪽 선), 다음 봉 기준: 위쪽 선 ${M(L.trigger)} · 가운데 ${M(L.mid)} · 아래쪽 선 ${M(L.exit)}. 종가가 위쪽 선을 넘으면 신호, 아래쪽 선 아래로 마감하면 청산, 손절 없음. 빗각 영상에는 수치 규칙이 없어 고점 정의·기준은 모두 이 프로그램이 정한 구현이며, 영상의 방식 그대로가 아닙니다.` : '지금은 확인된 스윙 고점 두 개로 만든 채널이 없습니다(최근 150봉 기준). 빗각 영상에는 수치 규칙이 없어 이 규칙은 구현 정의입니다.'));
+    else if (s.key === 'channel5' || s.key === 'channel10') inner.append(el('p', '', fin(L.trigger) ? `지금 채널(스윙 고점 ${L.from} · ${L.to}를 지나는 위쪽 선과 평행한 아래쪽 선), 다음 봉 기준: 위쪽 선 ${M(L.trigger)} · 가운데 ${M(L.mid)} · 아래쪽 선 ${M(L.exit)}. ${L.above ? '오늘 종가는 이미 위쪽 선 위라서 새로 넘은 것이 아니므로 신호가 아닙니다(선 아래로 내려갔다가 다시 넘어야 신호).' : '종가가 위쪽 선을 새로 넘으면 신호'}, 아래쪽 선 아래로 마감하면 청산, 손절 없음. 빗각 영상에는 수치 규칙이 없어 고점 정의·기준은 모두 이 프로그램이 정한 구현이며, 영상의 방식 그대로가 아닙니다.` : L.offscale ? '채널 선이 가격 0 이하로 내려가 가격으로 쓸 수 없어 선 가격을 보여주지 않습니다. 빗각 영상에는 수치 규칙이 없어 이 규칙은 구현 정의입니다.' : '지금은 확인된 스윙 고점 두 개로 만든 채널이 없습니다(최근 150봉 기준). 빗각 영상에는 수치 규칙이 없어 이 규칙은 구현 정의입니다.'));
     else if (s.key === 'oneil') inner.append(el('p', '', `돌파선 ${M(L.trigger)} (거래량이 직전 50일 평균의 1.5배 이상일 때만) · 손절 ${M(L.stop)} (${L.stopFrom === 'close' ? '오늘 종가' : '돌파선'}의 −7%) · 청산선 50일 평균 ${M(L.exit)}`));
     else if (s.key === 'high52') inner.append(el('p', '', `52주(최근 ${s.yearBars}거래일) 고가 ${M(s.high)} · 저가 ${M(s.low)}. 논문은 전 종목을 이 비율로 줄 세워 상위를 샀습니다. 한 종목만으로는 순위를 알 수 없어 비율만 보여줍니다.`));
     const t = s.sim;

@@ -15,7 +15,7 @@
 //  channel5 / channel10: a parallel channel in the spirit of two "빗각" videos (a hand-drawn parallel channel; the videos give NO numbers, so everything below is this program's own 구현):
 //                        swing high = a bar whose high is at least every high of the K bars before it and above every high of the K bars after it (K = 5 / 10), known only K bars later;
 //                        upper line = through the last two such swing highs (not older than 150 bars); lower line = parallel to it through the lowest point between them (lows, measured from the upper line).
-//                        Enter when the close crosses above the upper line (the day before it was on or below); exit when the close falls below the lower line. No stop. Lines are redrawn every bar from the data up to that bar.
+//                        Enter when the close crosses above the upper line (the line as known at that bar, run back one bar: the day before the close was on or below it); exit when the close falls below the lower line. No stop. Lines are redrawn every bar from the data up to that bar.
 //  high52              : close / 52-week high only. Ranking against other stocks (the published study) is not possible with one stock, so there is no entry rule and no history.
 // Cost: 15 bp on each side is a flat assumption standing for fees and taxes together (a Korean sales tax falls on the sale only), not an exact figure.
 // Fills: yesterday's exit signal sells at today's open before the stop is looked at; a stop touched by the low fills at the stop price, or at the open when the day opened below it.
@@ -40,14 +40,15 @@ const CHANNEL_LOOK = 150;
 const swingCache = new WeakMap();
 function swingHighs(bars, K) {
   let m = swingCache.get(bars); if (!m) swingCache.set(bars, m = new Map());
-  if (m.has(K)) return m.get(K);
+  const key = `${K}:${bars.length}`; // keyed by length too: the same array that grew is not served an old answer
+  if (m.has(key)) return m.get(key);
   const out = [];
   for (let p = K; p + K < bars.length; p++) {
     let ok = true;
     for (let k = 1; k <= K && ok; k++) if (bars[p - k].h > bars[p].h || bars[p + k].h >= bars[p].h) ok = false;
     if (ok) out.push(p);
   }
-  m.set(K, out); return out;
+  m.set(key, out); return out;
 }
 function channelAt(bars, i, K) {
   const ps = swingHighs(bars, K); let e = ps.length - 1;
@@ -188,7 +189,11 @@ export function computeStyles(rows) {
       if (bx) { L.top = bx.top; L.bottom = bx.bottom; L.trigger = bx.top; L.stop = bx.bottom; L.broken = signal; }
     } else if (rule.key === 'channel5' || rule.key === 'channel10') {
       const ch = channelAt(bars, i, rule.K);
-      if (ch) { L.trigger = ch.upper(i + 1); L.mid = ch.mid(i + 1); L.exit = ch.lower(i + 1); L.from = bars[ch.p1].t; L.to = bars[ch.p2].t; L.width = ch.width; } // the lines as they run one bar after today
+      if (ch) {
+        const lo = ch.lower(i + 1); // the lines as they run one bar after today
+        if (lo > 0) { L.trigger = ch.upper(i + 1); L.mid = ch.mid(i + 1); L.exit = lo; L.from = bars[ch.p1].t; L.to = bars[ch.p2].t; L.width = ch.width; L.above = price > ch.upper(i); }
+        else L.offscale = true; // a steep line run out to a price of zero or less is no price
+      }
     } else if (rule.key === 'oneil') {
       L.trigger = maxHigh(bars, i - 59, i); L.stop = (signal ? price : L.trigger) * 0.93; L.exit = ma(bars, i, 50); L.stopFrom = signal ? 'close' : 'trigger';
     }

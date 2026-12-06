@@ -234,7 +234,7 @@ test('oneil needs volume in the latest 51 bars, not just somewhere', () => {
   assert.equal(computeStyles(old).styles.find(x => x.key === 'oneil').ok, true);
 });
 
-// ---- parallel channel (구현), by hand. K = 2. Highs peak at bar 10 (120) and bar 20 (130); the lowest low between them is 90 at bar 15.
+// ---- parallel channel (구현), by hand with channel5 (K = 5). Highs peak at bar 10 (120) and bar 20 (130); the lowest low between them is 90 at bar 15.
 function chanBars() {
   const rows = [];
   for (let i = 0; i < 70; i++) rows.push([100, 105, 95, 100]);
@@ -242,10 +242,9 @@ function chanBars() {
   for (const k of [8, 9, 11, 12, 18, 19, 21, 22]) rows[k] = [100, 106, 96, 100]; // below both peaks, so each is a swing high only at 10 and 20
   return rows;
 }
-const rule2 = key => ({ ...RULES.find(r => r.key === key), K: 2 });
 test('channel by hand: upper line through (10,120) and (20,130), lower parallel through the lowest low between them, mid halfway', () => {
   const st = computeStyles(mk(chanBars())).styles.find(x => x.key === 'channel5');
-  // with K = 5 bar 10 and 20 are swing highs only if every neighbour within 5 bars is lower: bars 5..9 and 11..15 have highs <= 106, 15..25 too
+  // bars 10 and 20 are swing highs: every neighbour within 5 bars has a lower high
   assert.equal(st.ok, true);
   const L = st.levels, slope = 10 / 10, d = 90 - (120 + slope * 5); // lowest low relative to the upper line is at bar 15
   near(L.trigger, 120 + slope * (70 - 10), 'upper line one bar after the last bar (bar 70)'); near(L.exit, L.trigger + d, 'lower line'); near(L.mid, L.trigger + d / 2, 'middle line');
@@ -276,12 +275,42 @@ test('channel by hand: a fresh cross above the upper line (150 -> 190 at bar 80)
   const s = simulate(mk(rows), rule('channel5'));
   assert.equal(s.trades, 1); assert.equal(s.open, false); near(s.avgRet, ret(61, 226), 'buy at bar 81 open 226, sell at bar 84 open 61');
 });
-test('channel: a close that stays on the upper line is no new cross (entry only on the first bar above it)', () => {
-  const rows = chanBars(); while (rows.length < 130) rows.push([100, 105, 95, 100]);
-  for (let i = 70; i < 80; i++) rows[i] = [100, 105, 95, 100];
-  rows[80] = [195, 200, 194, 195]; rows[81] = [195, 200, 194, 196]; // upper(80) = 190, upper(81) = 191: bar 81 is above the line again but not a fresh cross
-  const r = rule('channel5'), bars = mk(rows);
-  assert.equal(r.conds(80, bars)[1].ok, true); assert.equal(r.conds(81, bars)[1].ok, false);
+const longRows = (n = 130) => { const rows = chanBars(); while (rows.length < n) rows.push([100, 105, 95, 100]); return rows; }; // upper(x) = 120 + (x - 10), lower(x) = upper(x) - 35
+test('channel: a close that stays above the line is no new cross, a close exactly ON the line is no cross, a previous close exactly on the line still allows one', () => {
+  const r = rule('channel5');
+  let rows = longRows(); rows[80] = [195, 200, 194, 195]; rows[81] = [195, 200, 194, 196]; // upper(80) = 190, upper(81) = 191
+  assert.equal(r.conds(80, mk(rows))[1].ok, true); assert.equal(r.conds(81, mk(rows))[1].ok, false);
+  rows = longRows(); rows[80] = [185, 191, 184, 190]; assert.equal(r.conds(80, mk(rows))[1].ok, false, 'a close equal to the line is not above it');
+  rows = longRows(); rows[79] = [188, 190, 187, 189]; rows[80] = [189, 196, 188, 195]; assert.equal(r.conds(80, mk(rows))[1].ok, true, 'previous close 189 = upper(79): on the line, then above');
+});
+test('channel: a close exactly on the lower line does not exit, one cent below does', () => {
+  const r = rule('channel5'); let rows = longRows(); rows[83] = [160, 161, 150, 158]; // lower(83) = 120 + 73 - 35 = 158
+  assert.equal(r.exit(83, mk(rows)), false); rows[83] = [160, 161, 150, 157.99]; assert.equal(r.exit(83, mk(rows)), true);
+});
+test('channel: of two equal highs the later one is the swing high, the earlier one is not; the window reaches 150 bars back and not 151', () => {
+  const r = rule('channel5'); let rows = longRows(); rows[9] = [100, 120, 98, 110]; // same high as the peak at bar 10: bar 10 stays a swing high (earlier equal highs are allowed), bar 9 does not
+  assert.equal(r.conds(25, mk(rows))[0].ok, true); assert.match(r.conds(25, mk(rows))[0].detail, new RegExp(day(10)));
+  rows = longRows(200); assert.equal(r.conds(160, mk(rows))[0].ok, true); assert.equal(r.conds(161, mk(rows))[0].ok, false); // first swing high at bar 10: 160 - 150 = 10 is still inside
+});
+test('channel: the lower line is set by the lowest low from the first peak to the second peak, both peaks included', () => {
+  const lines = rows => { const L = computeStyles(mk(rows)).styles.find(x => x.key === 'channel5').levels; return L.exit - L.trigger; };
+  let rows = longRows(); near(lines(rows), -35, 'lowest low in between: bar 15 (90 against the line at 125)');
+  rows = longRows(); rows[10] = [100, 120, 50, 110]; near(lines(rows), 50 - 120, 'the first peak bar itself has the lowest low');
+  rows = longRows(); rows[20] = [110, 130, 40, 115]; near(lines(rows), 40 - 130, 'the second peak bar itself has the lowest low');
+});
+test('channel levels: a close already above the upper line is flagged, and a line run out to a price of zero or less is not shown as a price', () => {
+  const rows = longRows(70); rows[69] = [160, 170, 159, 169]; // upper(69) = 179 -> still below the line; make it above:
+  rows[69] = [180, 190, 179, 185];
+  const up = computeStyles(mk(rows)).styles.find(x => x.key === 'channel5').levels; assert.equal(up.above, true);
+  const steep = []; for (let i = 0; i < 240; i++) steep.push([100, 101, 99, 100]);
+  steep[100] = [100, 400, 99, 100]; steep[110] = [100, 200, 99, 100];
+  const st = computeStyles(mk(steep)).styles.find(x => x.key === 'channel5');
+  assert.equal(st.levels.trigger, undefined); assert.equal(st.levels.offscale, true);
+});
+test('channel: asking again after the same array grew gives the same answer as a fresh copy', () => {
+  const bars = walk(99, 300), r = rule('channel5'); r.conds(299, bars); // fills the cache for 300 bars
+  const more = walk(99, 400); for (let k = 300; k < 400; k++) bars.push(more[k]);
+  for (let i = 310; i < 400; i++) assert.deepEqual(r.conds(i, bars), r.conds(i, bars.slice()), `bar ${i}`);
 });
 test('channel: with no confirmed swing highs there is no channel and no signal; levels are empty', () => {
   const st = computeStyles(mk(flat(80))).styles.find(x => x.key === 'channel5');
