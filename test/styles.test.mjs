@@ -343,3 +343,30 @@ test('channelOverlay: null with no channel or too few bars, offscale for a line 
   assert.deepEqual(channelOverlay(mk(steep), 5), { K: 5, offscale: true });
   const w = walk(5 * 7, 300); assert.notDeepEqual(channelOverlay(w, 5), channelOverlay(w, 10));
 });
+
+// ---- review fixes: chart and rules tab agree, `above` is about the upper line, K, the 62-bar boundary, unsorted input
+const chLevels = (rows, key = 'channel5') => computeStyles(mk(rows)).styles.find(x => x.key === key).levels;
+test('channel: the chart and the rules tab give the same offscale answer (a line that runs below zero is hidden in both)', () => {
+  const down = []; for (let i = 0; i < 199; i++) down.push([100, 101, 99, 100]); down[100] = [100, 200, 99, 100]; down[110] = [100, 190, 99, 100]; // falling channel
+  const rise = longRows(240); rise[100] = [100, 400, 99, 100]; rise[110] = [100, 200, 99, 100]; rise[104] = [100, 101, 1, 100]; // sharp drop between the peaks
+  for (const [name, rows] of [['down', down], ['rise', rise], ['plain', chanBars()]]) {
+    const o = channelOverlay(mk(rows), 5), L = chLevels(rows);
+    assert.equal(!!(o && o.offscale), !!L.offscale, `${name}: overlay offscale = ${o && o.offscale}, levels offscale = ${L.offscale}`);
+    if (o && !o.offscale) assert.ok(Number.isFinite(L.trigger) && L.trigger > 0, `${name}: drawn channel has levels`);
+    if (o && o.offscale) assert.ok(L.trigger === undefined || L.trigger === null, `${name}: no price shown when the chart draws nothing`);
+  }
+});
+test('channelOverlay.above means the close is over the UPPER line, not just over the mid line', () => {
+  const rows = chanBars(), last = rows.length - 1, up = 120 + (last - 10); // upper at the last bar; mid = up - 17.5
+  rows[last] = [up - 10, up - 5, up - 11, up - 8]; assert.equal(channelOverlay(mk(rows), 5).above, false, 'above the mid line, below the upper one');
+  rows[last] = [up - 10, up + 5, up - 11, up + 1]; assert.equal(channelOverlay(mk(rows), 5).above, true);
+});
+test('channelOverlay: K is the swing size asked for, and 61 bars is too few while 62 is enough', () => {
+  const w = walk(5 * 7, 300); assert.equal(channelOverlay(w, 10)?.K ?? 10, 10);
+  const o10 = channelOverlay(mk(longRows(240)), 10); assert.ok(o10 === null || o10.K === 10);
+  const rows = chanBars(); assert.equal(channelOverlay(mk(rows.slice(0, 61)), 5), null); assert.ok(channelOverlay(mk(rows.slice(0, 62)), 5) !== null);
+});
+test('channelOverlay: unsorted or duplicated rows give the same channel as clean ones', () => {
+  const clean = mk(chanBars()), messy = [...clean.slice(30), ...clean.slice(0, 30), clean[40]];
+  assert.deepEqual(channelOverlay(messy, 5), channelOverlay(clean, 5));
+});

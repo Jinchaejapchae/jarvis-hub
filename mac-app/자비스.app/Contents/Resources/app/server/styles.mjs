@@ -60,6 +60,8 @@ function channelAt(bars, i, K) {
   const upper = x => h1 + slope * (x - p1);
   return { p1, p2, h1, h2, slope, width: -d, upper, lower: x => upper(x) + d, mid: x => upper(x) + d / 2 };
 }
+// one test for "no usable price" shared by the rules tab and the chart: a line that is zero or less at the first swing high or one bar after the last bar
+const channelOffscale = (ch, i) => !(Math.min(ch.lower(ch.p1), ch.lower(i + 1)) > 0);
 function channelRule(key, label, K) {
   return {
     key, label, source: '구현 · 영상에는 수치 규칙이 없고 스윙 고점 정의(앞뒤 ' + K + '봉)·돌파·청산 기준은 이 프로그램이 정함', warmup: 60, volume: false, K,
@@ -171,7 +173,7 @@ export function channelOverlay(rows, K) {
   const bars = cleanBars(rows), i = bars.length - 1;
   if (bars.length < 62) return null;
   const ch = channelAt(bars, i, K); if (!ch) return null;
-  if (!(Math.min(ch.lower(ch.p1), ch.lower(i)) > 0)) return { K, offscale: true };
+  if (channelOffscale(ch, i)) return { K, offscale: true };
   const seg = f => [{ t: bars[ch.p1].t, v: f(ch.p1) }, { t: bars[i].t, v: f(i) }];
   return { K, p1: { t: bars[ch.p1].t, h: ch.h1 }, p2: { t: bars[ch.p2].t, h: ch.h2 }, upper: seg(ch.upper), mid: seg(ch.mid), lower: seg(ch.lower), width: ch.width, above: bars[i].c > ch.upper(i) };
 }
@@ -201,8 +203,8 @@ export function computeStyles(rows) {
     } else if (rule.key === 'channel5' || rule.key === 'channel10') {
       const ch = channelAt(bars, i, rule.K);
       if (ch) {
-        const lo = ch.lower(i + 1); // the lines as they run one bar after today
-        if (lo > 0) { L.trigger = ch.upper(i + 1); L.mid = ch.mid(i + 1); L.exit = lo; L.from = bars[ch.p1].t; L.to = bars[ch.p2].t; L.width = ch.width; L.above = price > ch.upper(i); }
+        if (!channelOffscale(ch, i)) { // the lines as they run one bar after today
+          L.trigger = ch.upper(i + 1); L.mid = ch.mid(i + 1); L.exit = ch.lower(i + 1); L.from = bars[ch.p1].t; L.to = bars[ch.p2].t; L.width = ch.width; L.above = price > ch.upper(i); }
         else L.offscale = true; // a steep line run out to a price of zero or less is no price
       }
     } else if (rule.key === 'oneil') {

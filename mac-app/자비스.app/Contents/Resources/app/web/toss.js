@@ -494,11 +494,12 @@ $('tlv-close').addEventListener('click', closeLevels);
 // 종목 분석 차트: TradingView Lightweight Charts (web/lightweight-charts.standalone.production.js, Apache-2.0, kept unmodified with its notice) draws Toss's daily bars here, on this computer. Nothing is sent anywhere.
 const LV_LINE = { target: '#1f9d55', entry: '#7c88b8', stop: '#e07b00', hold: '#8a90a6', avg: '#b56a00', hi: '#e91e63', lo: '#00b8d4' };
 const LV_MA = { 20: '#e6a700', 60: '#2c9cdb', 200: '#9b59b6' };
-function lvTheme() { const cs = getComputedStyle(document.documentElement), g = v => cs.getPropertyValue(v).trim(); return { up: g('--up'), down: g('--down'), text: g('--muted'), line: g('--line') }; }
+function lvTheme() { const cs = getComputedStyle(document.documentElement), g = v => cs.getPropertyValue(v).trim(); return { up: g('--up'), down: g('--down'), text: g('--muted'), line: g('--line'), ink: g('--ink') }; }
 function lvApplyTheme() {
   if (!lvChart) return;
   const c = lvTheme();
   lvChart.applyOptions({ layout: { background: { type: 'solid', color: 'transparent' }, textColor: c.text }, grid: { vertLines: { color: c.line }, horzLines: { color: c.line } }, rightPriceScale: { borderColor: c.line }, timeScale: { borderColor: c.line } });
+  if (lvCh) { for (const s of lvCh.series) s.applyOptions({ color: c.ink || '#111' }); lvCh.markers.setMarkers(lvChMarkers(lvCh.c)); } // a theme switch recolours the channel
   lvSeries?.applyOptions({ upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down });
 }
 function destroyLvChart() {
@@ -526,19 +527,24 @@ function buildLvChart(d) {
   lvLiveOn = false; lvNote();
 }
 // the parallel channel (server/styles.mjs channelOverlay): the same lines the 평행 채널 rules use today, drawn from the first swing high to the latest bar
-const LV_CH = '#ff8c00';
+// the channel is drawn in the page's text colour (solid, the middle dashed): no colour of the other lines on the chart (orange stop, pink / cyan extremes, the averages) can be mistaken for it, in both themes
+const lvChColor = () => lvTheme().ink || '#111';
+const lvChMarkers = c => [{ time: c.p1.t, position: 'aboveBar', shape: 'circle', color: lvChColor(), text: '고점1' }, { time: c.p2.t, position: 'aboveBar', shape: 'circle', color: lvChColor(), text: '고점2' }];
 function drawLvChannel(d = lvData) {
   if (!lvChart) return;
   if (lvCh) { for (const s of lvCh.series) { try { lvChart.removeSeries(s); } catch { /* already gone */ } } try { lvCh.markers.detach(); } catch { /* already gone */ } }
   lvCh = null;
-  const c = d?.channels?.[lvChK], on = $('tlv-ch').checked, note = $('tlv-chnote'); note.textContent = '';
-  if (!c) { if (on) note.textContent = `스윙 ${lvChK}봉으로 만들어지는 채널이 지금은 없습니다(최근 150봉 안에 확인된 스윙 고점이 2개 미만).`; return; }
-  if (c.offscale) { if (on) note.textContent = '채널 선이 가격 0 이하로 내려가 그리지 않았습니다.'; return; }
-  const L = LightweightCharts, mk = (pts, style) => { const s = lvChart.addSeries(L.LineSeries, { color: LV_CH, lineWidth: 2, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: on });
+  const c = d?.channels?.[lvChK], on = $('tlv-ch').checked, note = $('tlv-chnote'), zoom = $('tlv-chzoom'); note.textContent = '';
+  if (lvZoomed) { try { lvChart.timeScale().fitContent(); } catch { /* chart gone */ } } // K / checkbox changed while zoomed: back to the whole history
+  lvZoomed = false; zoom.textContent = '채널 구간 확대'; zoom.disabled = true; // no channel drawn, nothing to zoom to
+  if (!d?.channels) { if (on) note.textContent = '채널 자료를 받지 못했습니다.'; return; }
+  if (!c) { if (on) note.textContent = `스윙 ${lvChK}봉 채널이 지금은 없습니다(일봉이 62개 미만이거나, 최근 150봉 안에 확인된 스윙 고점이 2개 미만이거나, 채널 폭이 없음).`; return; }
+  if (c.offscale) { if (on) note.textContent = '채널 선이 가격 0 이하로 내려가 그리지 않았습니다(투자자 규칙 탭도 같은 이유로 선 가격을 보여주지 않습니다).'; return; }
+  const L = LightweightCharts, mk = (pts, style) => { const s = lvChart.addSeries(L.LineSeries, { color: lvChColor(), lineWidth: 2, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: on });
     s.setData(pts.map(p => ({ time: p.t, value: p.v }))); return s; };
   const series = [mk(c.upper, L.LineStyle.Solid), mk(c.mid, L.LineStyle.Dashed), mk(c.lower, L.LineStyle.Solid)];
-  const markers = L.createSeriesMarkers(lvSeries, on ? [{ time: c.p1.t, position: 'aboveBar', shape: 'circle', color: LV_CH, text: '고점1' }, { time: c.p2.t, position: 'aboveBar', shape: 'circle', color: LV_CH, text: '고점2' }] : []);
-  lvCh = { series, markers, c };
+  const markers = L.createSeriesMarkers(lvSeries, on ? lvChMarkers(c) : []);
+  lvCh = { series, markers, c }; zoom.disabled = !on;
   if (on) note.textContent = `채널(스윙 ${c.K}봉): 두 고점 ${c.p1.t} · ${c.p2.t}를 지나는 위쪽 선과 평행한 아래쪽 선${c.above ? ' · 오늘 종가는 위쪽 선 위' : ''}. 영상의 눈대중 선이 아니라 이 프로그램이 정한 규칙입니다.`;
 }
 $('tlv-ch').addEventListener('change', () => drawLvChannel());
