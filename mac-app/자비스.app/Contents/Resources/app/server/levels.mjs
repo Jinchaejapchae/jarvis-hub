@@ -111,6 +111,17 @@ export function smaSeries(closes, n) {
   return out;
 }
 
+/** Daily rows folded into weekly bars (Monday to Sunday, labelled with the Monday): open of the first day, highest high, lowest low, close of the last day, summed volume (null if any day has none). */
+export function weeklyRows(rows) {
+  const weeks = new Map();
+  for (const b of cleanBars(rows)) {
+    const d = new Date(b.ms), day = d.getUTCDay(), mon = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - ((day + 6) % 7))).toISOString().slice(0, 10), w = weeks.get(mon);
+    if (!w) weeks.set(mon, { t: mon, ms: Date.parse(mon), o: b.o, h: b.h, l: b.l, c: b.c, v: b.v });
+    else { w.h = Math.max(w.h, b.h); w.l = Math.min(w.l, b.l); w.c = b.c; w.v = w.v !== null && b.v !== null ? w.v + b.v : null; }
+  }
+  return [...weeks.values()];
+}
+
 /** What the chart needs: the last `tail` daily bars and the moving averages of every horizon (computed on the whole history, then cut to the same bars). Market data only. */
 export function chartData(rows, tail = 260) {
   const bars = cleanBars(rows), closes = bars.map(b => b.c), from = Math.max(0, bars.length - tail);

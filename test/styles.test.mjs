@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeStyles, simulate, RULES, COST_BP, channelOverlay, rangeOverlay } from '../server/styles.mjs';
+import { weeklyRows } from '../server/levels.mjs';
+import { computeStyles, simulate, RULES, COST_BP, channelOverlay, rangeOverlay, diagOverlay, trendChannel, swingDiagOverlay, viewOverlays } from '../server/styles.mjs';
 
 const K = COST_BP / 10_000;
 const near = (a, b, why) => assert.ok(Math.abs(a - b) < 1e-9, `${why}: ${a} vs ${b}`);
@@ -396,4 +397,99 @@ test('rangeOverlay: falling when the high comes first, parallel on the side that
   assert.equal(rangeOverlay(mk([[1, 2, 1, 2]])), null); assert.equal(rangeOverlay(mk(flat(10))), null, 'every bar has the same high and low: the extremes are one bar');
   const steep = rows.map(r => [...r]); steep[20] = [100, 101, 20, 25]; // line (3,150) -> (20,20), slope -130/17: at bar 29 it is 20 - 130 * 9 / 17 < 0
   assert.deepEqual(rangeOverlay(mk(steep)), { offscale: true });
+});
+
+// ---- 고점 빗각 (구현), K = 10. All-period high 200 at bar 20, the first swing high after it is 150 at bar 50: L(x) = 200 - 5/3 * (x - 20), L(68) = 120, L(75) = 108.33, L(76) = 106.67.
+function diagRows(n = 76) {
+  const rows = []; for (let i = 0; i < n; i++) rows.push([120, 121, 119, 120]);
+  rows[20] = [150, 200, 149, 160]; rows[50] = [140, 150, 139, 145];
+  for (let i = 51; i <= 56; i++) rows[i] = [125, 126, 124, 125]; // keep the highs near the 150 peak only at bar 50
+  if (n > 75) rows[75] = [112, 113, 108, 110]; // dips to the line (108 <= 108.33) and closes above it
+  return rows;
+}
+const diagStyle = rows => computeStyles(mk(rows)).styles.find(x => x.key === 'diag_high');
+test('diag_high by hand: crossed above at bar 69, stayed above, then a low at the line with a close above it is the signal', () => {
+  const st = diagStyle(diagRows());
+  assert.deepEqual(st.conds.map(c => c.ok), [true, true, true]); assert.equal(st.signal, true);
+  near(st.levels.line, 200 - (5 / 3) * 56, 'the line one bar after today'); assert.equal(st.levels.from, day(20)); assert.equal(st.levels.to, day(50)); assert.equal(st.levels.above, true);
+  assert.match(st.conds[1].detail, new RegExp(day(69)));
+});
+test('diag_high: no signal when the pullback closes below the line, when the low never reaches the line, or before any cross', () => {
+  let rows = diagRows(); rows[75] = [112, 113, 100, 105]; assert.deepEqual(diagStyle(rows).conds.map(c => c.ok), [true, true, false], 'closed below the line (105 < 108.33)');
+  rows = diagRows(); rows[75] = [120, 121, 119, 120]; assert.deepEqual(diagStyle(rows).conds.map(c => c.ok), [true, true, false], 'low 119 never came down to the line');
+  rows = diagRows(63); assert.deepEqual(diagStyle(rows).conds.map(c => c.ok), [true, false, false], 'close 120 under the line 128 at bar 62: not crossed yet');
+  rows = diagRows(); rows[74] = [120, 121, 100, 105]; assert.equal(diagStyle(rows).conds[1].ok, false, 'yesterday closed below the line (105 < 110): it did not stay above');
+  rows = diagRows(); rows[72] = [120, 121, 100, 105]; assert.equal(diagStyle(rows).conds[1].ok, true, 'a dip below at bar 72 and a new cross at bar 73 still counts: the last cross is the one that matters'); assert.match(diagStyle(rows).conds[1].detail, new RegExp(day(73)));
+});
+test('diag_high exit is a close below the line, and the rule works in the simulation without throwing', () => {
+  const rule = RULES.find(r => r.key === 'diag_high'), rows = diagRows(); rows[75] = [112, 113, 100, 105];
+  assert.equal(rule.exit(75, mk(rows)), true); assert.equal(rule.exit(75, mk(diagRows())), false);
+  assert.equal(rule.stop(), null); assert.ok(diagStyle(diagRows()).sim !== undefined);
+});
+test('diagOverlay high by hand: from the all-period high to the last bar through the first swing high; none without a confirmed swing high', () => {
+  const o = diagOverlay(mk(diagRows())).high;
+  assert.deepEqual(o.a, { t: day(20), h: 200 }); assert.deepEqual(o.b, { t: day(50), h: 150 }); assert.deepEqual(o.line.map(p => p.t), [day(20), day(75)]);
+  near(o.line[0].v, 200, 'at the high'); near(o.line[1].v, 200 - (5 / 3) * 55, 'at the last bar'); assert.equal(o.above, true);
+  assert.equal(diagOverlay(mk(flat(80))).high, null); assert.equal(diagOverlay(mk(flat(30))).high, null); assert.equal(diagOverlay(mk(flat(30))).low, null);
+  const steep = diagRows(); steep[20] = [150, 2000, 149, 160]; assert.deepEqual(diagOverlay(mk(steep)).high, { offscale: true }, 'a line that runs below zero is not drawn');
+});
+// ---- 저점 빗각 (저-저-고): swing lows 80 at bar 30 and 90 at bar 60 (rising), a swing high 130 at bar 80
+function lowRows(n = 95) {
+  const rows = []; for (let i = 0; i < n; i++) rows.push([100, 101, 99, 100]);
+  rows[30] = [95, 96, 80, 90]; rows[60] = [95, 96, 90, 95]; rows[80] = [110, 130, 100, 120];
+  return rows;
+}
+test('diagOverlay low by hand: rising line through the last two swing lows, finished (저-저-고) once a swing high forms after the second low', () => {
+  const o = diagOverlay(mk(lowRows())).low;
+  assert.deepEqual(o.p1, { t: day(30), l: 80 }); assert.deepEqual(o.p2, { t: day(60), l: 90 }); assert.deepEqual(o.q, { t: day(80), h: 130 }); assert.equal(o.done, true);
+  assert.deepEqual(o.line.map(p => p.t), [day(30), day(94)]); near(o.line[0].v, 80, 'at the first low'); near(o.line[1].v, 80 + 64 / 3, 'at the last bar'); assert.equal(o.above, false);
+  const early = diagOverlay(mk(lowRows(85))).low; assert.equal(early.done, false, 'the swing high at bar 80 needs 10 bars after it'); assert.equal(early.q, null);
+  const falling = lowRows(); falling[60] = [95, 96, 70, 95]; assert.equal(diagOverlay(mk(falling)).low, null, 'second low lower than the first: not a rising line');
+});
+
+// ---- 추세 채널 + 피보나치 (K = 5). Swing lows 80 (bar 20) and 90 (bar 40), swing highs 130 (bar 25) and 140 (bar 50): both rising = up.
+function trendRows(n = 80) {
+  const rows = []; for (let i = 0; i < n; i++) rows.push([100, 101, 99, 100]);
+  rows[20] = [95, 96, 80, 90]; rows[40] = [95, 96, 90, 95]; rows[25] = [110, 130, 100, 120]; rows[50] = [110, 140, 100, 120];
+  return rows;
+}
+test('trendChannel up by hand: base through the two swing lows, closed by a parallel through the highest high since the first low, ratio lines in between', () => {
+  const rows = trendRows(), o = trendChannel(mk(rows), 5), line = k => 80 + 0.5 * (k - 20);
+  assert.equal(o.K, 5); assert.equal(o.dir, 'up'); assert.deepEqual(o.p1, { t: day(20), v: 80 }); assert.deepEqual(o.p2, { t: day(40), v: 90 });
+  let gap = 0; for (let k = 20; k <= 79; k++) gap = Math.max(gap, rows[k][1] - line(k)); near(o.gap, gap, 'gap = the highest high above the base line'); assert.equal(gap, 130 - line(25), 'the farthest bar is the swing high at bar 25 (130 - 82.5)');
+  assert.deepEqual(o.levels.map(l => l.r), [0, 0.382, 0.5, 0.618, 1, 1.272, 1.618]);
+  for (const lv of o.levels) { assert.deepEqual(lv.line.map(p => p.t), [day(20), day(79)]); near(lv.line[0].v, 80 + gap * lv.r, `ratio ${lv.r} at the first low`); near(lv.line[1].v, line(79) + gap * lv.r, `ratio ${lv.r} at the last bar`); }
+});
+test('trendChannel down: base through the two swing highs, closed through the lowest low; mixed swings, too few bars and levels at zero', () => {
+  const rows = trendRows(); rows[25] = [110, 140, 100, 120]; rows[50] = [110, 130, 100, 120]; rows[20] = [95, 96, 90, 95]; rows[40] = [95, 96, 80, 90]; // highs 140 -> 130, lows 90 -> 80
+  const o = trendChannel(mk(rows), 5); assert.equal(o.dir, 'down'); assert.deepEqual(o.p1, { t: day(25), v: 140 }); assert.deepEqual(o.p2, { t: day(50), v: 130 });
+  const line = k => 140 - 0.4 * (k - 25); let gap = 0; for (let k = 25; k <= 79; k++) gap = Math.min(gap, rows[k][2] - line(k)); near(o.gap, Math.abs(gap), 'down gap'); near(o.levels.find(l => l.r === 1).line[1].v, line(79) + gap, 'the closing parallel at the last bar');
+  const mixed = trendRows(); mixed[50] = [110, 125, 100, 120]; assert.equal(trendChannel(mk(mixed), 5), null, 'highs falling while lows rise');
+  assert.equal(trendChannel(mk(flat(80)), 5), null); assert.equal(trendChannel(mk(trendRows().slice(0, 50)), 5), null, 'the second swing high (bar 50) is not confirmed yet');
+});
+
+// ---- 스윙 고점↔저점 대각선 (구현), K = 5: the last confirmed swing low (190, bar 30) and the last confirmed swing high (210, bar 50): slope 1
+function swingDiagRows() {
+  const rows = []; for (let i = 0; i < 80; i++) rows.push([200, 201, 199, 200]);
+  rows[30] = [195, 196, 190, 192]; rows[50] = [205, 210, 200, 205];
+  return rows;
+}
+test('swingDiagOverlay by hand: line through the last swing low and the last swing high, parallel through the farthest bar', () => {
+  const rows = swingDiagRows(), o = swingDiagOverlay(mk(rows), 5), line = k => 190 + (k - 30);
+  assert.deepEqual(o.lo, { t: day(30), l: 190 }); assert.deepEqual(o.hi, { t: day(50), h: 210 }); assert.equal(o.rising, true);
+  assert.deepEqual(o.base.map(p => p.t), [day(30), day(79)]); near(o.base[0].v, 190, 'at the low'); near(o.base[1].v, line(79), 'at the last bar');
+  let up = 0, dn = 0; for (let k = 30; k < 80; k++) { up = Math.max(up, rows[k][1] - line(k)); dn = Math.min(dn, rows[k][2] - line(k)); }
+  assert.equal(o.side, 'below'); near(o.gap, -dn, 'gap'); assert.equal(dn, 199 - line(79)); near(o.parallel[1].v - o.base[1].v, dn, 'parallel offset');
+  assert.deepEqual(o.fib.map(f => f.r), [0.382, 0.5, 0.618]);
+  assert.equal(swingDiagOverlay(mk(flat(80)), 5), null); assert.equal(swingDiagOverlay(mk(swingDiagRows().slice(0, 50)), 5), null, 'too early: the swing high at bar 50 is not confirmed');
+});
+test('weeklyRows by hand: Monday-to-Sunday weeks labelled with the Monday, open of the first day, close of the last, summed volume', () => {
+  const rows = [['2026-12-13', 9, 16, 9, 12, 50], ['2026-12-07', 10, 12, 9, 11, 100], ['2026-12-08', 11, 15, 10, 14, 200], ['2026-12-11', 14, 14, 8, 9, 300], ['2026-12-14', 9, 10, 8, 9, null]].map(([t, o, h, l, c, v]) => ({ t, o, h, l, c, v }));
+  const w = weeklyRows(rows); assert.equal(w.length, 2);
+  assert.deepEqual([w[0].t, w[0].o, w[0].h, w[0].l, w[0].c, w[0].v], ['2026-12-07', 10, 16, 8, 12, 650]); assert.deepEqual([w[1].t, w[1].o, w[1].h, w[1].l, w[1].c, w[1].v], ['2026-12-14', 9, 10, 8, 9, null]);
+  assert.ok(w[0].ms < w[1].ms);
+});
+test('viewOverlays has every line set, per swing size', () => {
+  const o = viewOverlays(mk(trendRows())); assert.deepEqual(Object.keys(o).sort(), ['channels', 'diag', 'range', 'swing', 'trend']);
+  for (const k of ['channels', 'trend', 'swing']) assert.deepEqual(Object.keys(o[k]).sort(), ['10', '5']);
 });

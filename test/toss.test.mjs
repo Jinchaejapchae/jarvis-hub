@@ -1227,7 +1227,10 @@ test('levels route: needs x-jarvis, only reads daily bars, returns numbers and d
   assert.equal(r.horizons[2].ok, false); assert.match(r.horizons[2].reason, /240개 이상 필요한데 200개뿐/); // long needs 240 bars: said in plain words, the other two still work
   assert.equal(r.chart.bars.length, 200); assert.deepEqual(Object.keys(r.chart.sma).sort(), ['20', '200', '60']); assert.ok(Object.values(r.chart.sma).every(a => a.length === 200)); // what the chart draws: the bars and the three averages, market data only
   assert.deepEqual(Object.keys(r.chart.bars[0]).sort(), ['c', 'h', 'l', 'o', 't']);
-  assert.deepEqual(Object.keys(r.channels).sort(), ['10', '5']); for (const k of [5, 10]) { const c = r.channels[k]; assert.ok(c && !c.offscale, `channel ${k} exists on this data`); assert.equal(c.K, k); assert.ok(c.upper.length === 2 && c.lower.length === 2 && c.p1.t < c.p2.t); } assert.notDeepEqual(r.channels[5], r.channels[10]); assert.ok(r.range && !r.range.offscale && r.range.base.length === 2 && r.range.parallel.length === 2 && r.range.hi.h >= r.range.lo.l, r.range.fib.length === 3, 'all-period parallel is returned'); // 전체 기간 평행선 // the channel the chart draws, per swing size
+  assert.deepEqual(Object.keys(r.channels).sort(), ['10', '5']); for (const k of [5, 10]) { const c = r.channels[k]; assert.ok(c && !c.offscale, `channel ${k} exists on this data`); assert.equal(c.K, k); assert.ok(c.upper.length === 2 && c.lower.length === 2 && c.p1.t < c.p2.t); } assert.notDeepEqual(r.channels[5], r.channels[10]); assert.ok(r.range && !r.range.offscale && r.range.base.length === 2 && r.range.parallel.length === 2 && r.range.hi.h >= r.range.lo.l, r.range.fib.length === 3, 'all-period parallel is returned'); // 전체 기간 평행선
+  assert.ok(r.diag && 'high' in r.diag && 'low' in r.diag, 'diag (고점·저점 빗각) is returned; each may be null on this data');
+  assert.deepEqual(Object.keys(r.trend).sort(), ['10', '5'], 'trend channel (추세 채널·피보나치) per swing size; each may be null on this data');
+  assert.deepEqual(Object.keys(r.swing).sort(), ['10', '5'], 'swing high-low diagonal per swing size'); assert.ok(r.weekly.chart.bars.length > 20 && r.weekly.chart.bars.length < r.chart.bars.length / 3, 'weekly bars: about a fifth of the daily ones'); assert.deepEqual(Object.keys(r.weekly).sort(), ['channels', 'chart', 'diag', 'range', 'swing', 'trend']); // the channel the chart draws, per swing size
   assert.ok(!text.includes(ACCOUNT_NO) && !text.includes(SECRET));
   assert.ok(srv.calls.filter(c => c.path === '/api/v1/candles').length >= 1);
   assert.equal(srv.calls.filter(c => c.method !== 'GET' && !/token/.test(c.path)).length, 0); // nothing but reads
@@ -1251,7 +1254,7 @@ test('styles route: needs x-jarvis, reads daily bars only, says in plain words w
   const get = (p, h = { 'x-jarvis': '1' }) => fetch(`http://127.0.0.1:${port}${p}`, { headers: h });
   assert.equal((await get('/api/toss/styles?symbol=005930', {})).status, 403);
   const text = await (await get('/api/toss/styles?symbol=005930')).text(), r = JSON.parse(text);
-  assert.equal(r.ok, true); assert.equal(r.bars, 200); assert.deepEqual(r.styles.map(x => x.key), ['turtle20', 'turtle55', 'minervini', 'darvas', 'channel5', 'channel10', 'oneil', 'high52']);
+  assert.equal(r.ok, true); assert.equal(r.bars, 200); assert.deepEqual(r.styles.map(x => x.key), ['turtle20', 'turtle55', 'minervini', 'darvas', 'channel5', 'channel10', 'diag_high', 'oneil', 'high52']);
   const by = k => r.styles.find(x => x.key === k);
   assert.equal(by('turtle20').ok, true); assert.equal(by('turtle20').conds.length, 1); assert.equal(by('oneil').ok, true);
   assert.equal(by('minervini').ok, false); assert.match(by('minervini').reason, /251개 이상 필요한데 200개뿐/);
