@@ -10,7 +10,7 @@ const EVENT_TEXT = { PENDING: '접수', PARTIAL_FILL: '부분 체결', FILL: '�
 const SIDE_TEXT = { BUY: '매수', SELL: '매도' };
 let tossHas = true, tossGone = false, tossAcct = null, tossLive = null;
 let lvSym = null, lvData = null, lvSeq = 0, lvVer = 0, lvKey = '';
-let lvTab = 'chart', lvFitPending = false, lvStyles = null, lvLiveOn = false, lvChart = null, lvSeries = null, lvCh = null, lvChK = 5, lvZoomed = false, lvMa = {}, lvLines = [], lvBars = [], lvHz = 'short'; // the chart in the 종목 분석 panel (declared early: the mask switch below redraws its lines) // 종목 분석: the holding that was clicked, the answer for it, and a counter that throws old answers away
+let lvTab = 'chart', lvFitPending = false, lvStyles = null, lvLiveOn = false, lvChart = null, lvSeries = null, lvCh = null, lvRg = null, lvChK = 5, lvZoomed = false, lvMa = {}, lvLines = [], lvBars = [], lvHz = 'short'; // the chart in the 종목 분석 panel (declared early: the mask switch below redraws its lines) // 종목 분석: the holding that was clicked, the answer for it, and a counter that throws old answers away
 let histAt = 0, histPts = null; // the 자산 추이 cache (declared early: the mask switch below can redraw it)
 let tossIns = null; // the last 수급 연결 answer (the home summary mentions my names in the ranking)
 let tossGen = 0; // bumped when the key is saved or deleted: answers that were already on their way are thrown away
@@ -504,7 +504,7 @@ function lvApplyTheme() {
 }
 function destroyLvChart() {
   if (lvChart) { try { lvChart.remove(); } catch { /* already gone */ } }
-  lvChart = lvSeries = lvCh = null; lvZoomed = false; $('tlv-chzoom').textContent = '채널 구간 확대'; lvMa = {}; lvLines = []; lvBars = [];
+  lvChart = lvSeries = lvCh = lvRg = null; $('tlv-rgnote').textContent = ''; lvZoomed = false; $('tlv-chzoom').textContent = '채널 구간 확대'; lvMa = {}; lvLines = []; lvBars = [];
   $('tlv-chartbox').hidden = true; lvLiveOn = false; $('tlv-live').textContent = '';
 }
 function buildLvChart(d) {
@@ -522,12 +522,29 @@ function buildLvChart(d) {
     const pts = []; (d.chart.sma?.[n] ?? []).forEach((v, i) => { if (fin(v) && d.chart.bars[i]) pts.push({ time: d.chart.bars[i].t, value: v }); });
     line.setData(pts); lvMa[n] = line;
   }
-  lvApplyTheme(); drawLvLines(); drawLvChannel(d);
+  lvApplyTheme(); drawLvLines(); drawLvChannel(d); drawLvRange(d);
   lvFitPending = lvTab !== 'chart'; if (!lvFitPending) lvChart.timeScale().fitContent(); // the whole history Toss gave, from its first bar to the latest close
   lvLiveOn = false; lvNote();
 }
 // the parallel channel (server/styles.mjs channelOverlay): the same lines the 평행 채널 rules use today, drawn from the first swing high to the latest bar
 // the channel is drawn in the page's text colour (solid, the middle dashed): no colour of the other lines on the chart (orange stop, pink / cyan extremes, the averages) can be mistaken for it, in both themes
+const LV_RG = '#b07cff'; // 전체 기간 평행선: its own colour (purple), different from the swing channel (page text colour) and the orange stop line
+function drawLvRange(d = lvData) {
+  if (!lvChart) return;
+  if (lvRg) { for (const s of lvRg.series) { try { lvChart.removeSeries(s); } catch { /* gone */ } } try { lvRg.markers.detach(); } catch { /* gone */ } }
+  lvRg = null;
+  const c = d?.range, on = $('tlv-rg').checked, note = $('tlv-rgnote'); note.textContent = '';
+  if (!d || !('range' in d)) { if (on) note.textContent = '전체 기간 평행선 자료를 받지 못했습니다.'; return; }
+  if (!c) { if (on) note.textContent = '전체 기간 최고가와 최저가가 같은 봉이라 선을 그을 수 없습니다.'; return; }
+  if (c.offscale) { if (on) note.textContent = '전체 기간 평행선이 가격 0 이하로 내려가 그리지 않았습니다.'; return; }
+  const L = LightweightCharts, mk = (pts, style) => { const s = lvChart.addSeries(L.LineSeries, { color: LV_RG, lineWidth: 2, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: on });
+    s.setData(pts.map(p => ({ time: p.t, value: p.v }))); return s; };
+  const series = [mk(c.base, L.LineStyle.Solid), mk(c.parallel, L.LineStyle.Solid)];
+  const mkrs = [{ time: c.hi.t, position: 'aboveBar', shape: 'arrowDown', color: LV_RG, text: '최고가' }, { time: c.lo.t, position: 'belowBar', shape: 'arrowUp', color: LV_RG, text: '최저가' }].sort((a, b) => (a.time < b.time ? -1 : 1));
+  lvRg = { series, markers: L.createSeriesMarkers(lvSeries, on ? mkrs : []), c };
+  if (on) note.textContent = `전체 기간 평행선: 최저가(${c.lo.t})와 최고가(${c.hi.t})를 잇는 ${c.rising ? '오름' : '내림'} 선, 그리고 그 선에서 가장 멀리 벗어난 ${c.side === 'above' ? '고가' : '저가'}를 지나는 평행선(간격 ${Math.round(c.gap).toLocaleString('ko-KR')}). 영상의 눈대중 선이 아니라 이 프로그램이 정한 규칙입니다.`;
+}
+$('tlv-rg').addEventListener('change', () => drawLvRange());
 const lvChColor = () => lvTheme().ink || '#111';
 const lvChMarkers = c => [{ time: c.p1.t, position: 'aboveBar', shape: 'circle', color: lvChColor(), text: '고점1' }, { time: c.p2.t, position: 'aboveBar', shape: 'circle', color: lvChColor(), text: '고점2' }];
 function drawLvChannel(d = lvData) {
