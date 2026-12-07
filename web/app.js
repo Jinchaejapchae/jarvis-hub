@@ -476,6 +476,7 @@ refreshDart();
 // ---- Google Authenticator (TOTP) lock, login, logout (wipes Toss/MyInvest & stops server) ----
 function wipeSensitiveViews() {
   myinvestInfo = { url: '' };
+  if (typeof closeLevels === 'function') closeLevels(); // the 종목 분석 panel and its chart (average price line) go with the lock
   const mf = $('myinvestframe');
   if (mf) { mf.setAttribute('src', 'about:blank'); mf.removeAttribute('src'); mf.hidden = true; }
   const bf = $('boardframe');

@@ -1209,6 +1209,57 @@ test('backtest route: needs x-jarvis, runs on the daily bars, returns only numbe
   assert.notEqual((await (await get('/api/toss/backtest')).json()).ok, true);
 });
 
+test('levels route: needs x-jarvis, only reads daily bars, returns numbers and dates (nothing of the account), and explains short or bad history in plain words', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'tosslv-'));
+  const { toss, srv } = make({ '/api/v1/candles': () => json(200, dayBars(200)) }); // the fake Toss gives one page (200 bars); the real one pages up to ~1,000
+  const server = createServer();
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port, env = { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') };
+  server.on('request', createApp({ port, env, toss, fetchFn: async () => { throw new Error('offline'); } }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const H = { 'x-jarvis': '1' };
+  const get = (p, h = H) => fetch(`http://127.0.0.1:${port}${p}`, { headers: h });
+  assert.equal((await get('/api/toss/levels?symbol=005930', {})).status, 403);
+  const text = await (await get('/api/toss/levels?symbol=005930')).text(), r = JSON.parse(text);
+  assert.equal(r.ok, true); assert.equal(r.symbol, '005930'); assert.equal(r.bars, 200); assert.equal(r.partial, false);
+  assert.deepEqual(r.horizons.map(h => h.key), ['short', 'mid', 'long']);
+  assert.ok(r.horizons.slice(0, 2).every(h => h.ok && h.stop < h.entry && h.entry < h.target));
+  assert.equal(r.horizons[2].ok, false); assert.match(r.horizons[2].reason, /240개 이상 필요한데 200개뿐/); // long needs 240 bars: said in plain words, the other two still work
+  assert.equal(r.chart.bars.length, 200); assert.deepEqual(Object.keys(r.chart.sma).sort(), ['20', '200', '60']); assert.ok(Object.values(r.chart.sma).every(a => a.length === 200)); // what the chart draws: the bars and the three averages, market data only
+  assert.deepEqual(Object.keys(r.chart.bars[0]).sort(), ['c', 'h', 'l', 'o', 't']);
+  assert.ok(!text.includes(ACCOUNT_NO) && !text.includes(SECRET));
+  assert.ok(srv.calls.filter(c => c.path === '/api/v1/candles').length >= 1);
+  assert.equal(srv.calls.filter(c => c.method !== 'GET' && !/token/.test(c.path)).length, 0); // nothing but reads
+  assert.equal(srv.calls.filter(c => /holdings|accounts|orders/.test(c.path)).length, 0); // the account is not touched for this
+  const short = make({ '/api/v1/candles': () => json(200, dayBars(20)) }).toss;
+  server.removeAllListeners('request');
+  server.on('request', createApp({ port, env, toss: short, fetchFn: async () => { throw new Error('offline'); } }));
+  const s = await (await get('/api/toss/levels?symbol=005930')).json(); assert.equal(s.ok, false); assert.match(s.error, /너무 짧습니다 \(20개, 최소 30개\)/);
+  assert.notEqual((await (await get('/api/toss/levels?symbol=..%2Fx')).json()).ok, true);
+  assert.notEqual((await (await get('/api/toss/levels')).json()).ok, true);
+});
+
+test('styles route: needs x-jarvis, reads daily bars only, says in plain words which rules lack data, returns no account information', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'tossst-'));
+  const { toss, srv } = make({ '/api/v1/candles': () => json(200, dayBars(200)) });
+  const server = createServer();
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port, env = { JARVIS_HOME: home, JARVIS_CONFIG: join(home, 'cfg.json'), JARVIS_VAULT: join(home, 'none') };
+  server.on('request', createApp({ port, env, toss, fetchFn: async () => { throw new Error('offline'); } }));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const get = (p, h = { 'x-jarvis': '1' }) => fetch(`http://127.0.0.1:${port}${p}`, { headers: h });
+  assert.equal((await get('/api/toss/styles?symbol=005930', {})).status, 403);
+  const text = await (await get('/api/toss/styles?symbol=005930')).text(), r = JSON.parse(text);
+  assert.equal(r.ok, true); assert.equal(r.bars, 200); assert.deepEqual(r.styles.map(x => x.key), ['turtle20', 'turtle55', 'minervini', 'darvas', 'channel5', 'channel10', 'oneil', 'high52']);
+  const by = k => r.styles.find(x => x.key === k);
+  assert.equal(by('turtle20').ok, true); assert.equal(by('turtle20').conds.length, 1); assert.equal(by('oneil').ok, true);
+  assert.equal(by('minervini').ok, false); assert.match(by('minervini').reason, /251개 이상 필요한데 200개뿐/);
+  assert.ok(!text.includes(ACCOUNT_NO) && !text.includes(SECRET));
+  assert.equal(srv.calls.filter(c => c.method !== 'GET' && !/token/.test(c.path)).length, 0);
+  assert.equal(srv.calls.filter(c => /holdings|accounts|orders/.test(c.path)).length, 0);
+  assert.notEqual((await (await get('/api/toss/styles?symbol=..%2Fx')).json()).ok, true);
+});
+
 test('dailyHistory goes through the relay too, and returns the bars oldest first', async t => {
   const local = make({ '/api/v1/candles': () => json(200, dayBars(40)) }).toss;
   const { base } = await relayUp(t, local);

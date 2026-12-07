@@ -9,19 +9,21 @@ const kst = iso => { const t = Date.parse(iso); return Number.isFinite(t) ? new 
 const EVENT_TEXT = { PENDING: '접수', PARTIAL_FILL: '부분 체결', FILL: '체결', CANCELING: '취소 중', CANCELED: '취소됨', REPLACING: '정정 중', REPLACED: '정정됨', REJECTED: '거부됨', CANCEL_REJECTED: '취소 거부', REPLACE_REJECTED: '정정 거부', FILLED: '체결', PARTIAL_FILLED: '부분 체결' };
 const SIDE_TEXT = { BUY: '매수', SELL: '매도' };
 let tossHas = true, tossGone = false, tossAcct = null, tossLive = null;
+let lvSym = null, lvData = null, lvSeq = 0, lvVer = 0, lvKey = '';
+let lvTab = 'chart', lvFitPending = false, lvStyles = null, lvLiveOn = false, lvChart = null, lvSeries = null, lvMa = {}, lvLines = [], lvBars = [], lvHz = 'short'; // the chart in the 종목 분석 panel (declared early: the mask switch below redraws its lines) // 종목 분석: the holding that was clicked, the answer for it, and a counter that throws old answers away
 let histAt = 0, histPts = null; // the 자산 추이 cache (declared early: the mask switch below can redraw it)
 let tossIns = null; // the last 수급 연결 answer (the home summary mentions my names in the ranking)
 let tossGen = 0; // bumped when the key is saved or deleted: answers that were already on their way are thrown away
 
 const maskBoxes = [$('toss-mask'), $('tsum-mask')];
-const setMask = on => { document.body.classList.toggle('tossmask', on); for (const b of maskBoxes) b.checked = on; if (typeof renderHistory === 'function') renderHistory(); };
+const setMask = on => { document.body.classList.toggle('tossmask', on); for (const b of maskBoxes) b.checked = on; if (typeof renderHistory === 'function') renderHistory(); drawLvLines(); };
 try { setMask(localStorage.getItem('toss-mask') === '1'); } catch { /* storage unavailable */ }
 for (const b of maskBoxes) b.addEventListener('change', e => { setMask(e.target.checked); try { localStorage.setItem('toss-mask', e.target.checked ? '1' : '0'); } catch { /* storage unavailable */ } });
 
 function tossOff(prefix, d, fallback) {
   const off = $(`${prefix}-off`);
   off.hidden = false; $(`${prefix}-body`).hidden = true;
-  if (prefix === 'toss') { const so = $('tsum-off'); so.hidden = false; $('tsum-body').hidden = true; so.textContent = d && d.available === false ? '이 서버에서는 토스증권을 쓸 수 없습니다' : typeof d?.error === 'string' ? d.error : fallback; so.textContent += ' · 토스증권 탭에서 확인하세요'; clear($('tsum-tiles')); $('tsum-meta').textContent = ''; }
+  if (prefix === 'toss') { if (d && (d.available === false || d.hasKey === false || d.kind === 'creds')) closeLevels(); const so = $('tsum-off'); so.hidden = false; $('tsum-body').hidden = true; so.textContent = d && d.available === false ? '이 서버에서는 토스증권을 쓸 수 없습니다' : typeof d?.error === 'string' ? d.error : fallback; so.textContent += ' · 토스증권 탭에서 확인하세요'; clear($('tsum-tiles')); $('tsum-meta').textContent = ''; }
   off.textContent = d && d.available === false ? '이 서버에서는 토스증권을 쓸 수 없습니다' : typeof d?.error === 'string' ? d.error : fallback;
   if (d && d.available !== false) showKeyForm(d.hasKey === false || d.kind === 'creds'); // no key, or Toss refused the saved one: ask again; otherwise never
 }
@@ -52,7 +54,7 @@ $('toss-forget').addEventListener('click', async () => {
   let d = {}, ok = false;
   try { const r = await fetch('/api/toss/forget', { method: 'POST', headers: { 'x-jarvis': '1' }, signal: timeout(30000) }); d = await r.json().catch(() => ({})); ok = r.ok && d.ok === true; } catch { /* shown below */ }
   if (!ok) { msg.textContent = typeof d.error === 'string' ? d.error : '삭제하지 못했습니다. 허브가 켜져 있는지, 로그인(OTP)이 풀리지 않았는지 확인하세요'; return; } // the key is still saved: the page keeps saying so
-  msg.textContent = ''; tossGen++; tossAcct = null; tossLive = null; tossIns = null; tossHas = false; histAt = 0; histPts = null; lastChartKey = ''; candleSeq++; candleSym = null; clear($('tasset-body')); clear($('tcandle-body')); clear($('toss-charts')); clear($('tcandle-sym')); btSeq++; clear($('tbt-body')); $('tbt-meta').textContent = ''; $('tbt-run').disabled = false; $('tasset-meta').textContent = ''; $('tcandle-meta').textContent = ''; $('tcandle-input').value = '';
+  msg.textContent = ''; closeLevels(); tossGen++; tossAcct = null; tossLive = null; tossIns = null; tossHas = false; histAt = 0; histPts = null; lastChartKey = ''; candleSeq++; candleSym = null; clear($('tasset-body')); clear($('tcandle-body')); clear($('toss-charts')); clear($('tcandle-sym')); btSeq++; clear($('tbt-body')); $('tbt-meta').textContent = ''; $('tbt-run').disabled = false; $('tasset-meta').textContent = ''; $('tcandle-meta').textContent = ''; $('tcandle-input').value = '';
   tossOff('toss', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tflow', { hasKey: false }, '토스증권 키가 없습니다'); tossOff('tins', { hasKey: false }, '토스증권 키가 없습니다');
 });
 
@@ -128,7 +130,7 @@ function renderToss() {
   );
   renderTossSummary(d);
   renderTossCharts(d, live);
-  const ul = $('toss-rows'); clear(ul);
+  const ul = $('toss-rows'), focusSym = document.activeElement?.classList?.contains('namebtn') ? document.activeElement.dataset.sym : null; clear(ul);
   const names = {};
   if (!d.items.length) ul.append(el('li', 'empty', '보유 종목이 없습니다'));
   for (const h of d.items) {
@@ -137,12 +139,19 @@ function renderToss() {
     const price = lp && fin(lp.price) ? lp.price : h.lastPrice;
     const plr = fin(h.avgPrice) && h.avgPrice > 0 && fin(price) ? (price / h.avgPrice - 1) * 100 : fin(h.plRate) ? h.plRate * 100 : null;
     const bk = live.books?.[h.symbol];
-    const li = el('li');
-    li.append(el('span', 'name', `${h.name || h.symbol} ${h.name ? `(${h.symbol})` : ''}`.trim()), el('span', `pct ${dir(plr)}`, pct(plr)));
+    const li = el('li'), label = `${h.name || h.symbol} ${h.name ? `(${h.symbol})` : ''}`.trim();
+    let nameEl = el('span', 'name', label);
+    if (SYM_OK.test(h.symbol ?? '')) { // a click on the row (or Enter / Space on the name button) opens its 종목 분석
+      li.className = h.symbol === lvSym ? 'pick sel' : 'pick'; li.dataset.sym = h.symbol;
+      nameEl = el('button', 'name namebtn', label); nameEl.type = 'button'; nameEl.dataset.sym = h.symbol; nameEl.setAttribute('aria-expanded', String(h.symbol === lvSym)); nameEl.setAttribute('aria-controls', 'tlv-card');
+      li.addEventListener('click', () => openLevels(h.symbol));
+    }
+    li.append(nameEl, el('span', `pct ${dir(plr)}`, pct(plr)));
     const book = bk && (bk.bid || bk.ask) ? ` · 매수1 ${money(bk.bid?.price, h.currency)} / 매도1 ${money(bk.ask?.price, h.currency)}` : '';
     li.append(el('span', 'meta amt', `${fin(h.quantity) ? h.quantity.toLocaleString('ko-KR') : '—'}주 · 평균 ${money(h.avgPrice, h.currency)} → ${money(price, h.currency)}${lp && live.state === 'open' ? ' (실시간)' : ''} · 평가 ${money(h.value, h.currency)}${book}`));
     ul.append(li);
   }
+  if (focusSym) ul.querySelector(`button.namebtn[data-sym="${CSS.escape(focusSym)}"]`)?.focus({ preventScroll: true }); // the rows were rebuilt: put the focus back
   const nameOf = s => names[s] ?? s ?? '—';
   const op = $('toss-open'); clear(op);
   if (!d.openOrders?.length) op.append(el('li', 'empty', '미체결 주문이 없습니다'));
@@ -152,6 +161,8 @@ function renderToss() {
   for (const o of live.events ?? []) ev.append(orderLine(o, nameOf));
   const st = live.state === 'open' ? '실시간 연결됨' : live.state === 'connecting' ? '연결 중…' : '';
   $('toss-live-state').textContent = live.problem ? `· ${live.problem}` : st ? `· ${st}` : '';
+  updateLvLive(); // the newest price moves today's candle
+  if (lvSym) renderLevels(false); // my average price or the live price may have moved: redraw the open 종목 분석 only when a number it shows changed (no new request)
 }
 let acctBusy = -1, liveBusy = -1, flowBusy = -1; // the generation a request belongs to
 async function refreshTossAccount() {
@@ -361,3 +372,193 @@ async function runBacktest() {
   if (d.bars < 250) box.append(el('p', 'hint', `받은 일봉이 ${d.bars}개뿐이라(약 ${(d.bars / 250).toFixed(1)}년) 결과를 믿기 어렵습니다`));
 }
 $('tbt-run').addEventListener('click', runBacktest);
+
+// 종목 분석: entry / stop / range lines for three horizons on Toss's daily bars (server/levels.mjs). A calculation by fixed rules: nothing is ordered, and it is not a forecast.
+const LV_TREND = { up: '상승 추세', down: '하락 추세', side: '뚜렷한 추세 없음' };
+const LV_ENTRY = { in: '진입가: 지금 가격이 눌림 구간(평균 ~ 평균+ATR) 안에 있어 지금 가격이 기준입니다', wait: '진입가: 가격이 평균에서 멀리 올라 있어, 평균 근처로 눌릴 때를 기다리는 가격입니다', reclaim: '진입가: 가격이 평균 아래라서, 종가가 이 가격 위로 회복했을 때를 진입 조건으로 봅니다. 아래 손절가·목표가도 이 가상의 진입가 기준이라 지금 종가보다 위에 있을 수 있습니다' };
+const LV_FLOW = { up: '평균이 오르고 가격이 그 위에 있어 상승 흐름입니다. 이 규칙은 평균 근처 눌림에서의 진입을 봅니다.', down: '평균이 내리고 가격이 그 아래에 있어 하락 흐름입니다. 이 규칙에서는 평균을 되찾기 전엔 진입 조건이 아닙니다.', side: '가격과 평균의 방향이 엇갈려 뚜렷한 흐름이 없습니다.' };
+const lvMoney = (n, cur) => (!fin(n) ? '—' : cur === 'USD' ? `$${num(n, 2)}` : `${won(n)}원`);
+function markLevels(sym) { // which row is open: the highlight and aria-expanded follow lvSym
+  for (const li of document.querySelectorAll('#toss-rows li.pick')) li.classList.toggle('sel', li.dataset.sym === sym);
+  for (const b of document.querySelectorAll('#toss-rows .namebtn')) b.setAttribute('aria-expanded', String(b.dataset.sym === sym));
+}
+// tabs inside the 종목 분석 card: 차트 / 기간별 가격선 / 투자자 규칙 (a new stock always opens on the chart)
+function setLvTab(tab, focus = false) {
+  if (!['chart', 'levels', 'styles'].includes(tab)) tab = 'chart';
+  lvTab = tab;
+  for (const b of document.querySelectorAll('#tlv-tabs button')) { const on = b.dataset.tab === tab; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; if (on && focus) b.focus(); }
+  for (const k of ['chart', 'levels', 'styles']) $(`tlp-${k}`).hidden = k !== tab;
+  if (tab === 'chart' && lvFitPending && lvChart) { lvFitPending = false; lvChart.timeScale().fitContent(); } // the chart was built while its tab was hidden: it had no width yet
+}
+for (const b of document.querySelectorAll('#tlv-tabs button')) b.addEventListener('click', () => setLvTab(b.dataset.tab));
+$('tlv-tabs').addEventListener('keydown', e => {
+  const tabs = [...document.querySelectorAll('#tlv-tabs button')], i = tabs.findIndex(b => b.dataset.tab === lvTab);
+  const j = e.key === 'ArrowRight' ? (i + 1) % tabs.length : e.key === 'ArrowLeft' ? (i + tabs.length - 1) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+  if (j >= 0) { e.preventDefault(); setLvTab(tabs[j].dataset.tab, true); }
+});
+function closeLevels() {
+  destroyLvChart(); lvSeq++; lvVer++; lvSym = null; lvData = null; lvStyles = null; $('tlv-card').hidden = true; clear($('tlv-body')); clear($('tlv-styles')); $('tlv-meta').textContent = ''; markLevels(null);
+}
+async function openLevels(sym) {
+  if (!SYM_OK.test(sym ?? '')) return;
+  const my = ++lvSeq, g = tossGen; destroyLvChart(); setLvTab('chart'); lvSym = sym; lvData = null; lvVer++; // another stock: its chart is gone until its own bars arrive
+  lvStyles = null; clear($('tlv-styles'));
+  markLevels(sym); renderLevels();
+  $('tlv-card').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  const q = encodeURIComponent(sym), pl = tossGet(`levels?symbol=${q}`), ps = tossGet(`styles?symbol=${q}`); // both start now; each is drawn when it arrives
+  const d = await pl;
+  if (my !== lvSeq) return; // another holding was picked, or the panel was closed
+  if (g !== tossGen) { closeLevels(); return; } // the key changed while waiting: the answer is old
+  lvData = d ?? { ok: false, error: '분석을 받지 못했습니다' }; lvVer++; if (lvData.ok === true) buildLvChart(lvData); renderLevels();
+  const st = await ps;
+  if (my !== lvSeq) return;
+  if (g !== tossGen) { closeLevels(); return; }
+  lvStyles = st ?? { ok: false, error: '투자자 규칙 분석을 받지 못했습니다' }; renderStyles();
+}
+// 투자자 규칙: published price / volume rules of well-known investors, checked mechanically on this stock's bars. Not what those investors would say.
+function renderStyles() {
+  const box = $('tlv-styles'); clear(box);
+  const d = lvStyles; if (!lvSym || !d) return;
+  box.append(el('h3', '', '투자자 규칙 · 구현 규칙으로 점검'));
+  box.append(el('p', 'hint', '투자자 본인의 의견이 아닙니다. 이름에 "(구현)"이 붙은 평행 채널 규칙은 유튜브 영상 두 편의 눈으로 긋는 방식을 이 프로그램이 숫자로 정한 것이고, 나머지는 공개된 매매 규칙(가격·거래량으로 계산되는 것만)을 이 종목의 일봉에 기계적으로 대 본 결과입니다. 기준값이 출처마다 다른 규칙은 그렇다고 적었고, 이 투자자들의 방식을 주식에서 독립적으로 다시 검증한 연구는 확인하지 못했습니다(52주 고가 근접도만 학술 논문이 있음).'));
+  if (d.ok !== true) { box.append(el('div', 'empty', typeof d.error === 'string' ? d.error : '계산하지 못했습니다')); return; }
+  const cur = d.currency ?? tossAcct?.items?.find(x => x.symbol === lvSym)?.currency ?? (/^[0-9][0-9A-Z]{5}$/.test(lvSym) ? 'KRW' : 'USD'), M = n => lvMoney(n, cur);
+  box.append(el('p', 'hint', `기준일 ${d.asOf} (토스 일봉의 마지막 봉) · 일봉 ${d.bars}개. 마지막 봉이 장중 봉이면 종가·거래량이 중간값일 수 있습니다.`));
+  if (d.partial) box.append(el('p', 'hint', '토스에서 일부 기록만 받았습니다(시간 초과 또는 일부 쪽 실패). 계산이 짧은 기간 기준일 수 있으니 잠시 뒤 다시 눌러 보세요.'));
+  for (const s of d.styles) {
+    const det = el('details', 'tlvst'), sum = el('summary'); sum.append(el('b', '', s.label));
+    if (s.ok === false) { sum.append(el('span', 'badge', '계산 불가')); det.append(sum, el('p', 'hint', s.reason ?? '계산하지 못했습니다')); box.append(det); continue; }
+    if (s.key === 'high52') sum.append(el('span', 'badge', `고가 대비 ${num(s.ratio * 100, 1)}%`));
+    else sum.append(el('span', s.signal ? 'badge on' : 'badge', s.signal ? '기준일 조건 모두 충족' : `조건 ${s.passed}/${s.of}`));
+    det.append(sum); const inner = el('div', 'inner'); det.append(inner);
+    inner.append(el('p', 'hint', `출처 수준: ${s.source}`));
+    if (s.conds.length) { const ul = el('ul'); for (const c of s.conds) { const li = el('li'); li.append(el('span', c.ok ? 'yes' : 'no', c.ok ? '충족 ' : '미충족 '), document.createTextNode(c.label + (c.detail ? ` (${c.detail})` : ''))); ul.append(li); } inner.append(ul); }
+    const L = s.levels ?? {};
+    if (s.key === 'turtle20' || s.key === 'turtle55') inner.append(el('p', '', `돌파선(종가가 이 가격을 넘으면 신호) ${M(L.trigger)} · 손절 ${M(L.stop)} (${L.stopFrom === 'close' ? '오늘 종가' : '돌파선'} 기준 − 2×N, N=20일 평균 변동폭 ${M(L.N)}) · 청산선(종가가 이 아래면 청산) ${M(L.exit)}`));
+    else if (s.key === 'minervini') inner.append(el('p', '', `이 템플릿은 종목을 고르는 조건이라 진입 가격이 따로 없습니다. 아래 이력은 "조건이 모두 맞는 날 다음 시가에 산다"고 정해서 계산한 것이고(구현 정의), 청산선은 50일 평균 ${M(L.exit)}입니다. 원래 조건에 있는 상대강도 순위는 전 종목 자료가 필요해 뺐습니다.`));
+    else if (s.key === 'darvas') inner.append(el('p', '', fin(L.top) ? `${L.broken ? '종가가 넘은 박스' : '지금 박스'}: ${M(L.bottom)} ~ ${M(L.top)} · ${L.broken ? '손절은 이 박스의 하단' : '종가가 상단을 넘으면 신호, 손절은 박스 하단'}` : '지금은 3봉 이상 유지된 직전 60일 고점이 없어 박스가 없습니다'));
+    else if (s.key === 'channel5' || s.key === 'channel10') inner.append(el('p', '', fin(L.trigger) ? `지금 채널(스윙 고점 ${L.from} · ${L.to}를 지나는 위쪽 선과 평행한 아래쪽 선), 다음 봉 기준: 위쪽 선 ${M(L.trigger)} · 가운데 ${M(L.mid)} · 아래쪽 선 ${M(L.exit)}. ${L.above ? '오늘 종가는 이미 위쪽 선 위라서 새로 넘은 것이 아니므로 신호가 아닙니다(선 아래로 내려갔다가 다시 넘어야 신호).' : '종가가 위쪽 선을 새로 넘으면 신호'}, 아래쪽 선 아래로 마감하면 청산, 손절 없음. 빗각 영상에는 수치 규칙이 없어 고점 정의·기준은 모두 이 프로그램이 정한 구현이며, 영상의 방식 그대로가 아닙니다.` : L.offscale ? '채널 선이 가격 0 이하로 내려가 가격으로 쓸 수 없어 선 가격을 보여주지 않습니다. 빗각 영상에는 수치 규칙이 없어 이 규칙은 구현 정의입니다.' : '지금은 확인된 스윙 고점 두 개로 만든 채널이 없습니다(최근 150봉 기준). 빗각 영상에는 수치 규칙이 없어 이 규칙은 구현 정의입니다.'));
+    else if (s.key === 'oneil') inner.append(el('p', '', `돌파선 ${M(L.trigger)} (거래량이 직전 50일 평균의 1.5배 이상일 때만) · 손절 ${M(L.stop)} (${L.stopFrom === 'close' ? '오늘 종가' : '돌파선'}의 −7%) · 청산선 50일 평균 ${M(L.exit)}`));
+    else if (s.key === 'high52') inner.append(el('p', '', `52주(최근 ${s.yearBars}거래일) 고가 ${M(s.high)} · 저가 ${M(s.low)}. 논문은 전 종목을 이 비율로 줄 세워 상위를 샀습니다. 한 종목만으로는 순위를 알 수 없어 비율만 보여줍니다.`));
+    const t = s.sim;
+    if (t) inner.append(el('p', '', `같은 규칙을 이 종목 과거(${t.from} ~ ${t.to})에 적용하면: ${t.trades}번 거래${t.trades ? `, 승률 ${Math.round(t.winRate * 100)}%, 거래당 평균 ${pct(t.avgRet * 100)}, 가장 나쁜 거래 ${pct(t.worst * 100)}` : ''} · 누적 ${pct(t.total * 100)} (같은 기간 사서 계속 보유 ${pct(t.hold * 100)})${t.open ? ' · 마지막 거래는 아직 보유 중(종가로 평가)' : ''}.`));
+    if (t) inner.append(el('p', 'hint', `신호가 난 종가 다음 날 시가에 체결, 사고팔 때 각각 ${num(15 / 100, 2)}%의 비용을 가정(실제 수수료·세금과 다를 수 있음), 한 번에 한 포지션. 장중에 손절가에 닿으면 손절가에, 시가부터 그 아래면 시가에 체결로 계산했고, 전날 청산 신호가 있으면 손절보다 먼저 시가에 팝니다. 호가 단위·배당·분할은 반영하지 않았습니다.${t.enough ? '' : ` 거래가 ${t.trades}건뿐이라 이 숫자에 의미를 두기 어렵습니다(10건 이상일 때만 참고).`}`));
+    box.append(det);
+  }
+  box.append(el('p', 'hint', '위 결과는 과거 가격에 규칙을 대 본 기록이고 앞날을 맞히지 못합니다. 사고팔라는 권유가 아닙니다. 판단과 결과는 본인 몫입니다.'));
+}
+function renderLevels(force = true) {
+  const card = $('tlv-card'), box = $('tlv-body');
+  if (!lvSym) { card.hidden = true; return; }
+  const h = tossAcct?.items?.find(x => x.symbol === lvSym) ?? null; // my position, read from the account answer that is already on screen
+  const d = lvData, live = tossLive?.prices?.[lvSym];
+  const now = live && fin(live.price) ? live.price : fin(h?.lastPrice) ? h.lastPrice : d?.price ?? null; // the newest price this page knows
+  const key = [lvSym, lvVer, now, h?.avgPrice].join('|');
+  if (!force && key === lvKey) return; // nothing this panel shows has changed: leave it alone (keeps a text selection, a screen reader's place)
+  lvKey = key; card.hidden = false; clear(box); drawLvLines(); // my average price or the hold line may have moved
+  $('tlv-meta').textContent = `· ${h?.name ? `${h.name} (${lvSym})` : lvSym}`;
+  if (!d) { box.append(el('div', 'empty', '계산 중…')); return; }
+  if (d.ok !== true) { box.append(el('div', 'empty', typeof d.error === 'string' ? d.error : '분석을 계산하지 못했습니다')); return; }
+  const cur = d.currency ?? h?.currency ?? (/^[0-9][0-9A-Z]{5}$/.test(lvSym) ? 'KRW' : 'USD'); // no currency in the answer: a 6-digit code is a Korean stock
+  const vs = (x, base) => (fin(x) && fin(base) && base > 0 ? pct((x / base - 1) * 100) : '—');
+  const M = n => lvMoney(n, cur);
+  box.append(el('p', 'hint', `기준 ${d.asOf} 종가 ${M(d.price)} · 하루 평균 변동폭(ATR14) ${fin(d.atrPct) ? `${num(d.atrPct * 100, 2)}%` : '—'} · 최근 ${d.yearBars}거래일 범위에서 ${fin(d.posIn52) ? `${Math.round(d.posIn52 * 100)}%` : '—'} 위치(저점 0% ~ 고점 100%) · 일봉 ${d.bars}개`));
+  const grid = el('div', 'tlvgrid');
+  for (const t of d.horizons) {
+    const col = el('div', 'tlv'), hd = el('h3', '', t.label); hd.append(el('span', 'hint', t.span)); col.append(hd);
+    if (!t.ok) { col.append(el('p', 'hint', t.reason)); grid.append(col); continue; }
+    col.append(el('p', '', `${LV_TREND[t.trend]} · ${t.ma}일 평균 ${M(t.avg)}`));
+    const lines = [
+      { label: '목표가 (손익비 1:2)', v: t.target }, { label: '변동 범위 상단 (약 68%)', v: t.range1.high, cls: 'rng' },
+      { label: `진입가${t.entryKind === 'wait' ? ' (눌림 대기)' : t.entryKind === 'reclaim' ? ' (회복 확인 후)' : ''}`, v: t.entry },
+      { label: '기준 종가', v: d.price, cls: 'now' }, { label: '손절가 (새 진입 기준)', v: t.stop }, { label: '변동 범위 하단 (약 68%)', v: t.range1.low, cls: 'rng' },
+    ].sort((a, b) => b.v - a.v);
+    const tb = el('table');
+    for (const r of lines) { const tr = el('tr', r.cls ?? ''); tr.append(el('td', '', r.label), el('td', '', M(r.v)), el('td', dir(r.v - d.price), vs(r.v, d.price))); tb.append(tr); }
+    col.append(tb);
+    col.append(el('p', '', LV_ENTRY[t.entryKind]));
+    col.append(el('p', '', `손절 폭: 진입가보다 ${pct(-t.riskPct * 100)} (하루 평균 변동폭의 ${t.atrK}배). 최근 ${t.swing}일 저점 ${M(t.swingLow)} · 고점 ${M(t.swingHigh)}.`));
+    if (!t.targetInRange) col.append(el('p', 'hint', `이 목표가는 ${t.window}거래일 동안의 범위(약 68%) 밖이라 그 기간 안에 닿기 어려운 편입니다.`));
+    col.append(el('p', '', `흐름 요약: ${LV_FLOW[t.trend]} 과거 변동성이 그대로라면 ${t.window}거래일 뒤 약 68% 범위는 ${M(t.range1.low)} ~ ${M(t.range1.high)}, 약 95% 범위는 ${M(t.range2.low)} ~ ${M(t.range2.high)}입니다. 예측이 아니라 과거 변동폭을 늘려 본 통계입니다.`));
+    if (h && fin(h.avgPrice) && h.avgPrice > 0 && fin(t.holdStop)) { // my own numbers: blurred by 금액 가리기. The hold line is the close minus the same ATR distance (the new-entry stop above can lie above the close)
+      col.append(el('p', 'mine amt', `이미 보유 중이라면: 기준 종가에서 ATR×${t.atrK} 아래인 선은 ${M(t.holdStop)} (내 평균단가 ${M(h.avgPrice)} 대비 ${vs(t.holdStop, h.avgPrice)}, 현재 ${M(now)} 대비 ${vs(t.holdStop, now)})${fin(now) && now <= t.holdStop ? ' · 현재가가 이 선 아래입니다' : ''}`));
+    }
+    grid.append(col);
+  }
+  box.append(grid);
+  if (d.partial) box.append(el('p', 'hint', '토스에서 일부 기록만 받았습니다(시간 초과 또는 일부 쪽 실패). 계산이 짧은 기간 기준일 수 있으니 잠시 뒤 다시 눌러 보세요.'));
+  box.append(el('p', 'hint', '위 가격은 이동평균·ATR(하루 평균 변동폭)·과거 변동성이라는 고정된 규칙으로 기계적으로 계산한 기준선입니다. 앞날을 맞히는 예측도, 사고팔라는 권유도 아닙니다. 호가 단위·세금·수수료와 손절가를 건너뛰는 급락(갭)은 반영하지 않았고, 토스 일봉이 배당·분할로 보정된 값인지는 확인하지 못했습니다. 판단과 결과는 본인 몫입니다.'));
+}
+$('tlv-close').addEventListener('click', closeLevels);
+
+// 종목 분석 차트: TradingView Lightweight Charts (web/lightweight-charts.standalone.production.js, Apache-2.0, kept unmodified with its notice) draws Toss's daily bars here, on this computer. Nothing is sent anywhere.
+const LV_LINE = { target: '#1f9d55', entry: '#7c88b8', stop: '#e07b00', hold: '#8a90a6', avg: '#b56a00', hi: '#e91e63', lo: '#00b8d4' };
+const LV_MA = { 20: '#e6a700', 60: '#2c9cdb', 200: '#9b59b6' };
+function lvTheme() { const cs = getComputedStyle(document.documentElement), g = v => cs.getPropertyValue(v).trim(); return { up: g('--up'), down: g('--down'), text: g('--muted'), line: g('--line') }; }
+function lvApplyTheme() {
+  if (!lvChart) return;
+  const c = lvTheme();
+  lvChart.applyOptions({ layout: { background: { type: 'solid', color: 'transparent' }, textColor: c.text }, grid: { vertLines: { color: c.line }, horzLines: { color: c.line } }, rightPriceScale: { borderColor: c.line }, timeScale: { borderColor: c.line } });
+  lvSeries?.applyOptions({ upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down });
+}
+function destroyLvChart() {
+  if (lvChart) { try { lvChart.remove(); } catch { /* already gone */ } }
+  lvChart = lvSeries = null; lvMa = {}; lvLines = []; lvBars = [];
+  $('tlv-chartbox').hidden = true; lvLiveOn = false; $('tlv-live').textContent = '';
+}
+function buildLvChart(d) {
+  destroyLvChart();
+  if (typeof LightweightCharts === 'undefined' || !d?.chart?.bars?.length) return; // the library file is missing or there are no bars: the numbers below still work
+  const L = LightweightCharts;
+  $('tlv-chartbox').hidden = false;
+  lvChart = L.createChart($('tlv-chart'), { autoSize: true, localization: { locale: 'ko-KR' } });
+  const krw = (d.currency ?? tossAcct?.items?.find(x => x.symbol === lvSym)?.currency ?? (/^[0-9][0-9A-Z]{5}$/.test(lvSym) ? 'KRW' : 'USD')) !== 'USD'; // won: whole numbers, dollars: cents
+  lvSeries = lvChart.addSeries(L.CandlestickSeries, { priceLineVisible: false, priceFormat: krw ? { type: 'price', precision: 0, minMove: 1 } : { type: 'price', precision: 2, minMove: 0.01 } });
+  lvBars = d.chart.bars.map(b => ({ ...b }));
+  lvSeries.setData(lvBars.map(b => ({ time: b.t, open: b.o, high: b.h, low: b.l, close: b.c })));
+  for (const n of [20, 60, 200]) {
+    const line = lvChart.addSeries(L.LineSeries, { color: LV_MA[n], lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: $('tlv-ma').checked });
+    const pts = []; (d.chart.sma?.[n] ?? []).forEach((v, i) => { if (fin(v) && d.chart.bars[i]) pts.push({ time: d.chart.bars[i].t, value: v }); });
+    line.setData(pts); lvMa[n] = line;
+  }
+  lvApplyTheme(); drawLvLines();
+  lvFitPending = lvTab !== 'chart'; if (!lvFitPending) lvChart.timeScale().fitContent(); // the whole history Toss gave, from its first bar to the latest close
+  lvLiveOn = false; lvNote();
+}
+const lvNote = () => { const n = lvBars.length; $('tlv-live').textContent = n ? `· ${lvBars[0].t} ~ ${lvBars.at(-1).t} (토스가 준 일봉 ${n}개)${lvLiveOn ? ' · 오늘 봉에 실시간 가격 반영 중' : ''}` : ''; };
+// the dotted lines on the chart are the numbers of the table, for the horizon picked above the chart; my own average price is left out while 금액 가리기 is on
+function drawLvLines() {
+  if (!lvSeries) return;
+  const L = LightweightCharts;
+  for (const l of lvLines) { try { lvSeries.removePriceLine(l); } catch { /* already gone */ } }
+  lvLines = [];
+  const add = (price, color, title, style = L.LineStyle.Dashed) => { if (fin(price) && price > 0) lvLines.push(lvSeries.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title })); };
+  if (lvBars.length) { // the highest high and the lowest low of the whole history: solid, thicker, loud colours
+    const hi = Math.max(...lvBars.map(b => b.h)), lo = Math.min(...lvBars.map(b => b.l));
+    for (const [price, color, title] of [[hi, LV_LINE.hi, '기간 최고'], [lo, LV_LINE.lo, '기간 최저']]) lvLines.push(lvSeries.createPriceLine({ price, color, lineWidth: 2, lineStyle: L.LineStyle.Solid, axisLabelVisible: true, title }));
+  }
+  const t = lvData?.horizons?.find(x => x.key === lvHz); if (!t?.ok) return;
+  add(t.target, LV_LINE.target, '목표'); add(t.entry, LV_LINE.entry, t.entryKind === 'reclaim' ? '진입(회복)' : '진입'); add(t.stop, LV_LINE.stop, '손절(새 진입)');
+  const h = tossAcct?.items?.find(x => x.symbol === lvSym);
+  if (h && fin(t.holdStop)) add(t.holdStop, LV_LINE.hold, '보유 손절선', L.LineStyle.Dotted);
+  if (h && fin(h.avgPrice) && h.avgPrice > 0 && !document.body.classList.contains('tossmask')) add(h.avgPrice, LV_LINE.avg, '내 평균');
+}
+const lvDay = tz => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+// the real-time price moves today's candle (only when the newest bar IS today's in the stock's market; otherwise an old day would get today's price)
+function updateLvLive() {
+  if (!lvSeries || !lvBars.length || !lvSym) return;
+  const p = tossLive?.prices?.[lvSym]?.price; if (!fin(p) || p <= 0) return;
+  const h = tossAcct?.items?.find(x => x.symbol === lvSym), market = h?.market ?? (/^[0-9][0-9A-Z]{5}$/.test(lvSym) ? 'KR' : 'US');
+  const last = lvBars.at(-1);
+  if (last.t !== lvDay(market === 'US' ? 'America/New_York' : 'Asia/Seoul') || Math.abs(p / last.c - 1) > 0.5) return;
+  last.c = p; last.h = Math.max(last.h, p); last.l = Math.min(last.l, p);
+  lvSeries.update({ time: last.t, open: last.o, high: last.h, low: last.l, close: last.c });
+  lvLiveOn = true; lvNote(); drawLvLines(); // a new extreme today moves the high / low line
+}
+for (const b of document.querySelectorAll('#tlv-hz button')) b.addEventListener('click', () => {
+  lvHz = b.dataset.hz;
+  for (const o of document.querySelectorAll('#tlv-hz button')) { o.classList.toggle('on', o === b); o.setAttribute('aria-pressed', String(o === b)); }
+  drawLvLines();
+});
+$('tlv-ma').addEventListener('change', e => { for (const s of Object.values(lvMa)) s.applyOptions({ visible: e.target.checked }); });
+try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', lvApplyTheme); } catch { /* an old browser: the theme is read on the next open */ }
