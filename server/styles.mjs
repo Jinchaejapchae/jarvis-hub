@@ -16,6 +16,8 @@
 //                        swing high = a bar whose high is at least every high of the K bars before it and above every high of the K bars after it (K = 5 / 10), known only K bars later;
 //                        upper line = through the last two such swing highs (not older than 150 bars); lower line = parallel to it through the lowest point between them (lows, measured from the upper line).
 //                        Enter when the close crosses above the upper line (the line as known at that bar, run back one bar: the day before the close was on or below it); exit when the close falls below the lower line. No stop. Lines are redrawn every bar from the data up to that bar.
+//  diag_high           : 고점 빗각 (구현; the two articles on valley.town give no numbers either): the falling line from the all-period highest high to the FIRST confirmed swing high (K = 10) after it.
+//                        Enter when the close crossed above the line, stayed above it, and a later bar dips down to the line (low <= line) but closes above it (the pullback / retest, within 60 bars of the cross); exit on a close below the line.
 //  high52              : close / 52-week high only. Ranking against other stocks (the published study) is not possible with one stock, so there is no entry rule and no history.
 // Cost: 15 bp on each side is a flat assumption standing for fees and taxes together (a Korean sales tax falls on the sale only), not an exact figure.
 // Fills: yesterday's exit signal sells at today's open before the stop is looked at; a stop touched by the low fills at the stop price, or at the open when the day opened below it.
@@ -62,6 +64,90 @@ function channelAt(bars, i, K) {
 }
 // one test for "no usable price" shared by the rules tab and the chart: a line that is zero or less at the first swing high or one bar after the last bar
 const channelOffscale = (ch, i) => !(Math.min(ch.lower(ch.p1), ch.lower(i + 1)) > 0);
+// ---- 빗각 (구현): the line through significant points, only bars up to i are used
+const DIAG_K = 10, DIAG_LOOK = 300, DIAG_RETEST = 60;
+function swingLows(bars, K) {
+  const out = [];
+  for (let p = K; p + K < bars.length; p++) {
+    let ok = true;
+    for (let k = 1; k <= K && ok; k++) if (bars[p - k].l < bars[p].l || bars[p + k].l <= bars[p].l) ok = false;
+    if (ok) out.push(p);
+  }
+  return out;
+}
+const DIAG_DROP = 0.2, DIAG_FIB = [0.5, 1, 1.5];
+/** The "major tops" known at bar i (구현), latest first: a bar that made a new all-time high (up to then) and was followed by a fall of at least 20 % (a low <= 80 % of its high) before a higher high came.
+ *  end = the last bar before price rose above that top again (or i). */
+function majorTops(bars, i) {
+  const tops = [], out = []; let mx = -Infinity; for (let k = 0; k <= i; k++) if (bars[k].h > mx) { mx = bars[k].h; tops.push(k); }
+  for (let t = tops.length - 1; t >= 0; t--) {
+    const a = tops[t], end = t + 1 < tops.length ? tops[t + 1] - 1 : i; let lo = Infinity; for (let k = a; k <= end; k++) lo = Math.min(lo, bars[k].l);
+    if (lo <= bars[a].h * (1 - DIAG_DROP)) out.push({ a, end });
+  }
+  return out;
+}
+/** 고점 빗각 (구현; the way the Nasdaq example on the reference chart is drawn): the falling line from a major top through the later swing high (confirmed at bar i, before price got back above the top)
+ *  that leaves every other such swing high below it (the shallowest line = the tangent). The latest major top that has such a swing high is used (the reference chart keeps the 2021 top after later all-time highs
+ *  until a newer major top has its own line). Width = the swing high farthest above that line (confirmed, after the top, may be above the old top): the ratio-1 parallel;
+ *  (for an older top, only swing highs before the next major top count). Ratio lines at 0.5 / 1 / 1.5 of that width. gap = 0 and no levels when no swing high lies above the line. null when there is no major top or no swing high under it. */
+function highDiagAt(bars, i) {
+  const swings = swingHighs(bars, DIAG_K);
+  const tops = majorTops(bars, i);
+  for (let k = 0; k < tops.length; k++) {
+    const m = tops[k], until = k > 0 ? tops[k - 1].a : Infinity; // an older top's width only looks at swing highs before the next (newer) major top, so it does not jump when that top is confirmed
+    const sh = swings.filter(p => p > m.a && p < until && p + DIAG_K <= i); let b = -1, best = -Infinity;
+    for (const p of sh) { if (p > m.end || !(bars[p].h < bars[m.a].h)) continue; const sl = (bars[p].h - bars[m.a].h) / (p - m.a); if (sl >= best) { best = sl; b = p; } }
+    if (b < 0) continue;
+    const a = m.a, slope = best, line = x => bars[a].h + slope * (x - a);
+    let gap = 0, q = -1; for (const p of sh) { const dv = bars[p].h - line(p); if (dv > gap) { gap = dv; q = p; } }
+    return { a, b, q, slope, gap, line, level: r => x => line(x) + gap * r };
+  }
+  return null;
+}
+const diagOffscale = (d, bars, i) => !(Math.min(d.line(d.a), d.line(i + 1)) > 0);
+const diagLevelOk = (d, r, bars, i) => d.gap > 0 && Math.min(d.level(r)(d.a), d.level(r)(i + 1)) > 0;
+/** The rising line through the last two confirmed swing lows (the second one higher), within 300 bars; done (저-저-고) once a swing high has formed after the second low. */
+function lowDiagAt(bars, i) {
+  const ps = swingLows(bars, DIAG_K).filter(p => p + DIAG_K <= i); if (ps.length < 2) return null;
+  const p1 = ps.at(-2), p2 = ps.at(-1); if (p1 < i - DIAG_LOOK || !(bars[p2].l > bars[p1].l)) return null;
+  const slope = (bars[p2].l - bars[p1].l) / (p2 - p1), q = swingHighs(bars, DIAG_K).find(p => p > p2 && p + DIAG_K <= i);
+  return { p1, p2, q: q === undefined ? null : q, slope, line: x => bars[p1].l + slope * (x - p1) };
+}
+/** 1번선 / 0.5번선 눌림 매수 (구현): the reference author's reading of the chart: when price comes down to the ratio-1 line (or the 0.5 line) of the 고점 빗각 channel, buy with a stop on a close below that line.
+ *  Enter when yesterday closed above the line, today's low reaches it and today closes above it; exit on a close below it; no price stop (the stop is the close). */
+function diagFibRule(key, label, r) {
+  return {
+    key, label, source: '구현 · 참고 차트 작성자의 해석("선에 닿으면 손절 정하고 롱")을 옮긴 것으로 수치 규칙은 없고, 닿음·유지·청산 기준은 이 프로그램이 정함(작성자는 주봉 종가 기준, 여기서는 일봉 종가)', warmup: 60, volume: false, r,
+    conds: (i, bars) => {
+      const d = highDiagAt(bars, i), ok = d !== null && d.gap > 0, L = x => d.level(r)(x);
+      return [
+        cond('큰 하락 전 고점의 빗각과 그 위쪽 평행선(폭)이 있다', ok, ok ? `빗각 ${bars[d.a].t} → ${bars[d.b].t}, 폭 ${r2(d.gap)}, ${r}번선 오늘 ${r2(L(i))}` : '빗각이 없거나 선 위쪽에 확인된 스윙 고점이 없어 폭이 없음'),
+        cond(`어제 종가가 ${r}번선 위였다`, ok && bars[i - 1].c > L(i - 1), ok ? `어제 종가 ${r2(bars[i - 1].c)}, 선 ${r2(L(i - 1))}` : ''),
+        cond(`오늘 저가가 ${r}번선까지 내려왔고 종가는 선 위다`, ok && bars[i].l <= L(i) && bars[i].c > L(i), ok ? `선 ${r2(L(i))}, 저가 ${r2(bars[i].l)}, 종가 ${r2(bars[i].c)}` : ''),
+      ];
+    },
+    exit: (i, bars) => { const d = highDiagAt(bars, i); return d !== null && d.gap > 0 && bars[i].c < d.level(r)(i); },
+    stop: () => null,
+  };
+}
+function diagHighRule() {
+  return {
+    key: 'diag_high', label: '고점 빗각 돌파·눌림 (구현)', source: '구현 · 글과 차트에는 수치 규칙이 없어 점 선택(큰 하락 전 고점 + 접선이 되는 스윙 고점 ' + DIAG_K + '봉)·눌림 확인·청산 기준은 이 프로그램이 정함', warmup: 60, volume: false,
+    conds: (i, bars) => {
+      const d = highDiagAt(bars, i), L = x => d.line(x);
+      let b = -1;
+      if (d) { let m = i - 1; while (m > d.a && m >= d.b && bars[m].c > L(m)) m--; if (m < i - 1 && m >= d.b && bars[m].c <= L(m)) b = m + 1; } // b: the bar that crossed above the line and has stayed above it until yesterday
+      const broke = d !== null && b >= 0 && i - b <= DIAG_RETEST;
+      return [
+        cond('큰 하락 전 고점과 그 뒤 스윙 고점을 이은 빗각(접선)이 있다', d !== null, d ? `고점 ${bars[d.a].t} ${r2(bars[d.a].h)} → 스윙 고점 ${bars[d.b].t} ${r2(bars[d.b].h)}, 오늘 선 ${r2(L(i))}` : '20% 이상 하락한 큰 고점이 없거나 그 아래에 확인된 스윙 고점이 없음'),
+        cond(`종가가 빗각을 넘은 뒤 어제까지 그 위를 지켰다(${DIAG_RETEST}봉 이내)`, broke, broke ? `돌파 ${bars[b].t}` : '최근 돌파 후 유지한 이력이 없음'),
+        cond('오늘 저가가 선까지 내려왔지만(눌림) 종가는 선 위다', d !== null && bars[i].l <= L(i) && bars[i].c > L(i), d ? `선 ${r2(L(i))}, 저가 ${r2(bars[i].l)}, 종가 ${r2(bars[i].c)}` : ''),
+      ];
+    },
+    exit: (i, bars) => { const d = highDiagAt(bars, i); return d !== null && bars[i].c < d.line(i); },
+    stop: () => null,
+  };
+}
 function channelRule(key, label, K) {
   return {
     key, label, source: '구현 · 영상에는 수치 규칙이 없고 스윙 고점 정의(앞뒤 ' + K + '봉)·돌파·청산 기준은 이 프로그램이 정함', warmup: 60, volume: false, K,
@@ -124,6 +210,9 @@ export const RULES = [
   },
   channelRule('channel5', '평행 채널 돌파 (스윙 5봉, 구현)', 5),
   channelRule('channel10', '평행 채널 돌파 (스윙 10봉, 구현)', 10),
+  diagHighRule(),
+  diagFibRule('diag_fib1', '빗각 1번선 눌림 매수 (구현)', 1),
+  diagFibRule('diag_fib05', '빗각 0.5번선 눌림 매수 (구현)', 0.5),
   {
     key: 'oneil', label: '오닐식 돌파(가격·거래량)', source: '2차 · 7% 손절·거래량 1.5배는 2차 요약, 50일선 청산은 구현', warmup: 60, volume: true,
     conds: (i, bars) => {
@@ -178,15 +267,45 @@ export function channelOverlay(rows, K) {
   return { K, p1: { t: bars[ch.p1].t, h: ch.h1 }, p2: { t: bars[ch.p2].t, h: ch.h2 }, upper: seg(ch.upper), mid: seg(ch.mid), lower: seg(ch.lower), width: ch.width, above: bars[i].c > ch.upper(i) };
 }
 
+/** 빗각 (구현) as known at the last bar, for the chart: { high, low } each null when there is none, { offscale: true } for a high line that reaches zero. Lines run from their first point to the last bar. */
+export function diagOverlay(rows) {
+  const bars = cleanBars(rows), i = bars.length - 1, out = { high: null, low: null };
+  if (bars.length < 62) return out;
+  const seg = (d, from) => [{ t: bars[from].t, v: d.line(from) }, { t: bars[i].t, v: d.line(i) }];
+  const h = highDiagAt(bars, i);
+  if (h) out.high = diagOffscale(h, bars, i) ? { offscale: true } : { a: { t: bars[h.a].t, h: bars[h.a].h }, b: { t: bars[h.b].t, h: bars[h.b].h }, q: h.q < 0 ? null : { t: bars[h.q].t, h: bars[h.q].h }, gap: h.gap, line: seg(h, h.a), above: bars[i].c > h.line(i),
+    levels: h.gap > 0 ? DIAG_FIB.filter(r => diagLevelOk(h, r, bars, i)).map(r => ({ r, line: seg({ line: h.level(r) }, h.a) })) : [] };
+  const l = lowDiagAt(bars, i);
+  if (l) out.low = { p1: { t: bars[l.p1].t, l: bars[l.p1].l }, p2: { t: bars[l.p2].t, l: bars[l.p2].l }, q: l.q === null ? null : { t: bars[l.q].t, h: bars[l.q].h }, done: l.q !== null, line: seg(l, l.p1), above: bars[i].c > l.line(i) };
+  return out;
+}
+
+/** 추세 채널 + 피보나치 비율선 (구현; the TradingView way to draw a parallel / Fibonacci channel): the last two swing highs and the last two swing lows (K bars each side, confirmed, within 250 bars)
+ *  both rising = up: the base line runs through the two lows and the channel is closed by a parallel through the highest high since the first low; both falling = down: base through the two highs,
+ *  closed by a parallel through the lowest low since the first high; mixed = null. Ratio lines at 0.382 / 0.5 / 0.618 (inside), 1 (the closing parallel), 1.272 / 1.618 (outside), measured from the base line.
+ *  A level that would reach a price of zero or less is left out. Lines run from the first base point to the last bar. { K, dir, p1, p2, gap, levels: [{ r, line }] } or null. */
+export const TREND_FIB = [0, 0.382, 0.5, 0.618, 1, 1.272, 1.618];
+export function trendChannel(rows, K) {
+  const bars = cleanBars(rows), i = bars.length - 1; if (bars.length < 62) return null;
+  const hs = swingHighs(bars, K).filter(p => p + K <= i), ls = swingLows(bars, K).filter(p => p + K <= i); if (hs.length < 2 || ls.length < 2) return null;
+  const [h1, h2] = hs.slice(-2), [l1, l2] = ls.slice(-2), up = bars[h2].h > bars[h1].h && bars[l2].l > bars[l1].l, down = bars[h2].h < bars[h1].h && bars[l2].l < bars[l1].l;
+  if (!up && !down) return null;
+  const [p1, p2, key] = up ? [l1, l2, 'l'] : [h1, h2, 'h']; if (p1 < i - 250) return null;
+  const slope = (bars[p2][key] - bars[p1][key]) / (p2 - p1), line = x => bars[p1][key] + slope * (x - p1);
+  let gap = 0; for (let k = p1; k <= i; k++) gap = up ? Math.max(gap, bars[k].h - line(k)) : Math.min(gap, bars[k].l - line(k));
+  if (gap === 0) return null;
+  const levels = TREND_FIB.map(r => ({ r, f: x => line(x) + gap * r })).filter(L => Math.min(L.f(p1), L.f(i)) > 0).map(L => ({ r: L.r, line: [{ t: bars[p1].t, v: L.f(p1) }, { t: bars[i].t, v: L.f(i) }] }));
+  if (!levels.some(L => L.r === 0) || !levels.some(L => L.r === 1)) return { K, offscale: true };
+  return { K, dir: up ? 'up' : 'down', p1: { t: bars[p1].t, v: bars[p1][key] }, p2: { t: bars[p2].t, v: bars[p2][key] }, gap: Math.abs(gap), levels };
+}
+
 /** 전체 기간 평행선 (구현): the line through the all-period lowest low and highest high, and the parallel line through the bar farthest from it on the
  *  side where the bars stray the most (the highest high above it, or the lowest low below it). Both run from the earlier of the two extremes to the last bar.
  *  Between the two, parallels at 0.382 / 0.5 / 0.618 of the gap (피보나치 비율, `fib`).
  *  null with fewer than 2 bars or when the two extremes are the same bar; { offscale: true } when a line reaches a price of zero or less. */
 export const RANGE_FIB = [0.382, 0.5, 0.618]; // 구현: spacing of the in-between parallels as a share of the base-to-outer gap
-export function rangeOverlay(rows) {
-  const bars = cleanBars(rows), n = bars.length; if (n < 2) return null;
-  let iH = 0, iL = 0; for (let k = 1; k < n; k++) { if (bars[k].h > bars[iH].h) iH = k; if (bars[k].l < bars[iL].l) iL = k; }
-  if (iH === iL) return null;
+function anchorParallel(bars, iH, iL) {
+  const n = bars.length; if (iH === iL) return null;
   const a = Math.min(iH, iL), m = (bars[iH].h - bars[iL].l) / (iH - iL), line = k => bars[iL].l + m * (k - iL);
   let up = 0, dn = 0; for (let k = a; k < n; k++) { up = Math.max(up, bars[k].h - line(k)); dn = Math.min(dn, bars[k].l - line(k)); }
   const side = up >= -dn ? 'above' : 'below', gap = side === 'above' ? up : dn, f = k => line(k) + gap;
@@ -194,6 +313,22 @@ export function rangeOverlay(rows) {
   const seg = g => [{ t: bars[a].t, v: g(a) }, { t: bars[n - 1].t, v: g(n - 1) }];
   const fib = RANGE_FIB.map(r => ({ r, line: seg(k => line(k) + gap * r) }));
   return { fib, hi: { t: bars[iH].t, h: bars[iH].h }, lo: { t: bars[iL].t, l: bars[iL].l }, rising: iL < iH, base: seg(line), parallel: seg(f), side, gap: Math.abs(gap) };
+}
+export function rangeOverlay(rows) {
+  const bars = cleanBars(rows), n = bars.length; if (n < 2) return null;
+  let iH = 0, iL = 0; for (let k = 1; k < n; k++) { if (bars[k].h > bars[iH].h) iH = k; if (bars[k].l < bars[iL].l) iL = k; }
+  return anchorParallel(bars, iH, iL);
+}
+/** 스윙 고점↔저점 대각선 (구현): the same construction as rangeOverlay, but the two anchors are the LAST confirmed swing high and the LAST confirmed swing low (K bars each side)
+ *  instead of the all-period extremes. The line runs from the earlier of the two to the last bar; the parallel and the fib lines are made as in rangeOverlay. null without both swings. */
+export function swingDiagOverlay(rows, K) {
+  const bars = cleanBars(rows), i = bars.length - 1; if (bars.length < 62) return null;
+  const hs = swingHighs(bars, K).filter(p => p + K <= i), ls = swingLows(bars, K).filter(p => p + K <= i); if (!hs.length || !ls.length) return null;
+  return anchorParallel(bars, hs.at(-1), ls.at(-1));
+}
+/** Every line the chart draws for one set of bars (daily or weekly), as the levels route returns them. */
+export function viewOverlays(rows) {
+  return { channels: { 5: channelOverlay(rows, 5), 10: channelOverlay(rows, 10) }, range: rangeOverlay(rows), diag: diagOverlay(rows), trend: { 5: trendChannel(rows, 5), 10: trendChannel(rows, 10) }, swing: { 5: swingDiagOverlay(rows, 5), 10: swingDiagOverlay(rows, 10) } };
 }
 
 /** Throws a plain sentence when there is too little data for anything. Otherwise { asOf, price, styles[] }. */
@@ -225,6 +360,12 @@ export function computeStyles(rows) {
           L.trigger = ch.upper(i + 1); L.mid = ch.mid(i + 1); L.exit = ch.lower(i + 1); L.from = bars[ch.p1].t; L.to = bars[ch.p2].t; L.width = ch.width; L.above = price > ch.upper(i); }
         else L.offscale = true; // a steep line run out to a price of zero or less is no price
       }
+    } else if (rule.key === 'diag_fib1' || rule.key === 'diag_fib05') {
+      const d = highDiagAt(bars, i);
+      if (d && d.gap > 0) { if (diagLevelOk(d, rule.r, bars, i)) { L.line = d.level(rule.r)(i + 1); L.from = bars[d.a].t; L.to = bars[d.b].t; L.gap = d.gap; L.above = price > d.level(rule.r)(i); } else L.offscale = true; }
+    } else if (rule.key === 'diag_high') {
+      const d = highDiagAt(bars, i);
+      if (d) { if (!diagOffscale(d, bars, i)) { L.line = d.line(i + 1); L.from = bars[d.a].t; L.to = bars[d.b].t; L.above = price > d.line(i); } else L.offscale = true; }
     } else if (rule.key === 'oneil') {
       L.trigger = maxHigh(bars, i - 59, i); L.stop = (signal ? price : L.trigger) * 0.93; L.exit = ma(bars, i, 50); L.stopFrom = signal ? 'close' : 'trigger';
     }

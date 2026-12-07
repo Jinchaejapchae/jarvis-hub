@@ -10,7 +10,7 @@ const EVENT_TEXT = { PENDING: '접수', PARTIAL_FILL: '부분 체결', FILL: '�
 const SIDE_TEXT = { BUY: '매수', SELL: '매도' };
 let tossHas = true, tossGone = false, tossAcct = null, tossLive = null;
 let lvSym = null, lvData = null, lvSeq = 0, lvVer = 0, lvKey = '';
-let lvTab = 'chart', lvFitPending = false, lvStyles = null, lvLiveOn = false, lvChart = null, lvSeries = null, lvCh = null, lvRg = null, lvChK = 5, lvZoomed = false, lvMa = {}, lvLines = [], lvBars = [], lvHz = 'short'; // the chart in the 종목 분석 panel (declared early: the mask switch below redraws its lines) // 종목 분석: the holding that was clicked, the answer for it, and a counter that throws old answers away
+let lvTab = 'chart', lvFitPending = false, lvStyles = null, lvLiveOn = false, lvChart = null, lvSeries = null, lvCh = null, lvRg = null, lvDg = null, lvTc = null, lvSd = null, lvWeekly = false, lvChK = 5, lvZoomed = false, lvMa = {}, lvLines = [], lvBars = [], lvHz = 'short'; // the chart in the 종목 분석 panel (declared early: the mask switch below redraws its lines) // 종목 분석: the holding that was clicked, the answer for it, and a counter that throws old answers away
 let histAt = 0, histPts = null; // the 자산 추이 cache (declared early: the mask switch below can redraw it)
 let tossIns = null; // the last 수급 연결 answer (the home summary mentions my names in the ranking)
 let tossGen = 0; // bumped when the key is saved or deleted: answers that were already on their way are thrown away
@@ -438,6 +438,8 @@ function renderStyles() {
     else if (s.key === 'minervini') inner.append(el('p', '', `이 템플릿은 종목을 고르는 조건이라 진입 가격이 따로 없습니다. 아래 이력은 "조건이 모두 맞는 날 다음 시가에 산다"고 정해서 계산한 것이고(구현 정의), 청산선은 50일 평균 ${M(L.exit)}입니다. 원래 조건에 있는 상대강도 순위는 전 종목 자료가 필요해 뺐습니다.`));
     else if (s.key === 'darvas') inner.append(el('p', '', fin(L.top) ? `${L.broken ? '종가가 넘은 박스' : '지금 박스'}: ${M(L.bottom)} ~ ${M(L.top)} · ${L.broken ? '손절은 이 박스의 하단' : '종가가 상단을 넘으면 신호, 손절은 박스 하단'}` : '지금은 3봉 이상 유지된 직전 60일 고점이 없어 박스가 없습니다'));
     else if (s.key === 'channel5' || s.key === 'channel10') inner.append(el('p', '', fin(L.trigger) ? `지금 채널(스윙 고점 ${L.from} · ${L.to}를 지나는 위쪽 선과 평행한 아래쪽 선), 다음 봉 기준: 위쪽 선 ${M(L.trigger)} · 가운데 ${M(L.mid)} · 아래쪽 선 ${M(L.exit)}. ${L.above ? '오늘 종가는 이미 위쪽 선 위라서 새로 넘은 것이 아니므로 신호가 아닙니다(선 아래로 내려갔다가 다시 넘어야 신호).' : '종가가 위쪽 선을 새로 넘으면 신호'}, 아래쪽 선 아래로 마감하면 청산, 손절 없음. 빗각 영상에는 수치 규칙이 없어 고점 정의·기준은 모두 이 프로그램이 정한 구현이며, 영상의 방식 그대로가 아닙니다.` : L.offscale ? '채널 선이 가격 0 이하로 내려가 가격으로 쓸 수 없어 선 가격을 보여주지 않습니다. 빗각 영상에는 수치 규칙이 없어 이 규칙은 구현 정의입니다.' : '지금은 확인된 스윙 고점 두 개로 만든 채널이 없습니다(최근 150봉 기준). 빗각 영상에는 수치 규칙이 없어 이 규칙은 구현 정의입니다.'));
+    else if (s.key === 'diag_high') inner.append(el('p', '', fin(L.line) ? `지금 빗각(큰 하락 전 고점 ${L.from} → 스윙 고점 ${L.to}를 이은 접선, 하락선), 다음 봉 기준 선 ${M(L.line)}. ${L.above ? '오늘 종가는 선 위입니다.' : '오늘 종가는 선 아래입니다.'} 선을 넘은 뒤 그 위를 지키다 저가가 선까지 내려오고 종가가 선 위면 신호(눌림), 종가가 선 아래로 내려가면 청산, 손절 없음. 글에는 수치 규칙이 없어 점 선택·눌림 확인·청산 기준은 이 프로그램이 정한 구현이며 글의 방식 그대로가 아닙니다.` : L.offscale ? '빗각이 가격 0 이하로 내려가 선 가격을 보여주지 않습니다.' : '지금은 20% 이상 하락한 큰 고점이 없거나 그 아래에 확인된 스윙 고점이 없어 빗각이 없습니다.'));
+    else if (s.key === 'diag_fib1' || s.key === 'diag_fib05') inner.append(el('p', '', fin(L.line) ? `지금 ${s.key === 'diag_fib1' ? '1' : '0.5'}번선(큰 하락 전 고점 ${L.from} → 스윙 고점 ${L.to}를 이은 빗각을 폭 ${M(L.gap)}만큼 위로 옮긴 평행선의 비율선), 다음 봉 기준 ${M(L.line)}. ${L.above ? '오늘 종가는 선 위입니다.' : '오늘 종가는 선 아래입니다.'} 어제 종가가 선 위, 오늘 저가가 선까지 내려오고 종가가 선 위면 신호(눌림 매수), 종가가 선 아래로 내려가면 청산(작성자는 주봉 종가 기준, 여기서는 일봉 종가), 별도 가격 손절 없음. 참고 차트에는 수치 규칙이 없어 선 정의·닿음 기준은 이 프로그램이 정한 구현입니다.` : L.offscale ? '선이 가격 0 이하로 내려가 선 가격을 보여주지 않습니다.' : '지금은 빗각이 없거나 선 위쪽에 확인된 스윙 고점이 없어 폭(비율선)이 없습니다.'));
     else if (s.key === 'oneil') inner.append(el('p', '', `돌파선 ${M(L.trigger)} (거래량이 직전 50일 평균의 1.5배 이상일 때만) · 손절 ${M(L.stop)} (${L.stopFrom === 'close' ? '오늘 종가' : '돌파선'}의 −7%) · 청산선 50일 평균 ${M(L.exit)}`));
     else if (s.key === 'high52') inner.append(el('p', '', `52주(최근 ${s.yearBars}거래일) 고가 ${M(s.high)} · 저가 ${M(s.low)}. 논문은 전 종목을 이 비율로 줄 세워 상위를 샀습니다. 한 종목만으로는 순위를 알 수 없어 비율만 보여줍니다.`));
     const t = s.sim;
@@ -504,32 +506,104 @@ function lvApplyTheme() {
 }
 function destroyLvChart() {
   if (lvChart) { try { lvChart.remove(); } catch { /* already gone */ } }
-  lvChart = lvSeries = lvCh = lvRg = null; $('tlv-rgnote').textContent = ''; lvZoomed = false; $('tlv-chzoom').textContent = '채널 구간 확대'; lvMa = {}; lvLines = []; lvBars = [];
+  lvChart = lvSeries = lvCh = lvRg = lvDg = lvTc = lvSd = null; $('tlv-sdnote').textContent = ''; $('tlv-tcnote').textContent = ''; $('tlv-rgnote').textContent = ''; $('tlv-dgnote').textContent = ''; lvZoomed = false; $('tlv-chzoom').textContent = '채널 구간 확대'; lvMa = {}; lvLines = []; lvBars = [];
   $('tlv-chartbox').hidden = true; lvLiveOn = false; $('tlv-live').textContent = '';
 }
+const lvView = () => (lvWeekly && lvData?.weekly?.chart?.bars?.length ? lvData.weekly : lvData); // the daily answer, or the weekly one under it
 function buildLvChart(d) {
   destroyLvChart();
-  if (typeof LightweightCharts === 'undefined' || !d?.chart?.bars?.length) return; // the library file is missing or there are no bars: the numbers below still work
+  const v = lvWeekly && d?.weekly?.chart?.bars?.length ? d.weekly : d;
+  if (typeof LightweightCharts === 'undefined' || !v?.chart?.bars?.length) return; // the library file is missing or there are no bars: the numbers below still work
   const L = LightweightCharts;
   $('tlv-chartbox').hidden = false;
   lvChart = L.createChart($('tlv-chart'), { autoSize: true, localization: { locale: 'ko-KR' } });
   const krw = (d.currency ?? tossAcct?.items?.find(x => x.symbol === lvSym)?.currency ?? (/^[0-9][0-9A-Z]{5}$/.test(lvSym) ? 'KRW' : 'USD')) !== 'USD'; // won: whole numbers, dollars: cents
   lvSeries = lvChart.addSeries(L.CandlestickSeries, { priceLineVisible: false, priceFormat: krw ? { type: 'price', precision: 0, minMove: 1 } : { type: 'price', precision: 2, minMove: 0.01 } });
-  lvBars = d.chart.bars.map(b => ({ ...b }));
+  lvBars = v.chart.bars.map(b => ({ ...b }));
   lvSeries.setData(lvBars.map(b => ({ time: b.t, open: b.o, high: b.h, low: b.l, close: b.c })));
   for (const n of [20, 60, 200]) {
     const line = lvChart.addSeries(L.LineSeries, { color: LV_MA[n], lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: $('tlv-ma').checked });
-    const pts = []; (d.chart.sma?.[n] ?? []).forEach((v, i) => { if (fin(v) && d.chart.bars[i]) pts.push({ time: d.chart.bars[i].t, value: v }); });
+    const pts = []; (v.chart.sma?.[n] ?? []).forEach((x, i) => { if (fin(x) && v.chart.bars[i]) pts.push({ time: v.chart.bars[i].t, value: x }); });
     line.setData(pts); lvMa[n] = line;
   }
-  lvApplyTheme(); drawLvLines(); drawLvChannel(d); drawLvRange(d);
+  lvApplyTheme(); drawLvLines(); drawLvOverlays(v);
   lvFitPending = lvTab !== 'chart'; if (!lvFitPending) lvChart.timeScale().fitContent(); // the whole history Toss gave, from its first bar to the latest close
   lvLiveOn = false; lvNote();
 }
 // the parallel channel (server/styles.mjs channelOverlay): the same lines the 평행 채널 rules use today, drawn from the first swing high to the latest bar
 // the channel is drawn in the page's text colour (solid, the middle dashed): no colour of the other lines on the chart (orange stop, pink / cyan extremes, the averages) can be mistaken for it, in both themes
+// the lines run on to the right (빗/Ray): after the last bar, one point per coming bar (weekdays for daily bars, weeks for weekly), as far as the line stays within half to one and a half times the last close (a steep line would otherwise squash the candles)
+const lvAhead = () => (lvWeekly ? 13 : 40);
+function lvPts(pts) {
+  if (!$('tlv-ray').checked || pts.length < 2 || !lvBars.length) return pts;
+  const ix = t => lvBars.findIndex(b => b.t === t), i0 = ix(pts[0].t), i1 = ix(pts[1].t); if (i0 < 0 || i1 <= i0) return pts;
+  const slope = (pts[1].v - pts[0].v) / (i1 - i0), out = pts.slice(), d = new Date(lvBars.at(-1).t + 'T00:00:00Z');
+  for (let j = 1; j <= lvAhead(); j++) {
+    d.setUTCDate(d.getUTCDate() + (lvWeekly ? 7 : (d.getUTCDay() === 5 ? 3 : d.getUTCDay() === 6 ? 2 : 1)));
+    const v = pts[1].v + slope * (i1 === lvBars.length - 1 ? j : (lvBars.length - 1 - i1) + j), c = lvBars.at(-1).c; if (!(v > c * 0.5 && v < c * 1.5)) break;
+    out.push({ t: d.toISOString().slice(0, 10), v });
+  }
+  return out;
+}
+function drawLvOverlays(d = lvView()) { drawLvChannel(d); drawLvRange(d); drawLvDiag(d); drawLvTrend(d); drawLvSwing(d); }
+const LV_SD = '#f06595'; // 스윙 고점↔저점 대각선: pink; base line and parallel solid, the ratio lines dashed
+function drawLvSwing(d = lvView()) {
+  if (!lvChart) return;
+  if (lvSd) { for (const s of lvSd.series) { try { lvChart.removeSeries(s); } catch { /* gone */ } } }
+  lvSd = null;
+  const c = d?.swing?.[lvChK], on = $('tlv-sd').checked, note = $('tlv-sdnote'); note.textContent = '';
+  if (!d?.swing) { if (on) note.textContent = '스윙 대각선 자료를 받지 못했습니다.'; return; }
+  if (!c) { if (on) note.textContent = `스윙 대각선 없음(스윙 ${lvChK}봉 기준 확인된 고점과 저점이 둘 다 있어야 하고 봉이 62개 이상이어야 함).`; return; }
+  if (c.offscale) { if (on) note.textContent = '스윙 대각선이 가격 0 이하로 내려가 그리지 않았습니다.'; return; }
+  const L = LightweightCharts, lines = [{ r: 0, line: c.base }, ...c.fib, { r: 1, line: c.parallel }];
+  const series = lines.map(lv => { const s = lvChart.addSeries(L.LineSeries, { color: LV_SD, lineWidth: lv.r === 0 || lv.r === 1 ? 2 : 1, lineStyle: lv.r === 0 || lv.r === 1 ? L.LineStyle.Solid : L.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: on });
+    s.setData(lvPts(lv.line).map(p => ({ time: p.t, value: p.v }))); return s; });
+  lvSd = { series };
+  if (on) note.textContent = `스윙 대각선(분홍, 스윙 ${lvChK}봉): 가장 최근 확인된 저점 ${c.lo.t}과 고점 ${c.hi.t}를 이은 ${c.rising ? '오름' : '내림'} 선, 그 선에서 가장 멀리 벗어난 ${c.side === 'above' ? '고가' : '저가'}를 지나는 평행선, 사이 0.382·0.5·0.618 점선. 설명에는 수치 규칙이 없어 점 선택은 이 프로그램이 정한 구현입니다.`;
+}
+$('tlv-sd').addEventListener('change', () => drawLvSwing());
+$('tlv-ray').addEventListener('change', () => drawLvOverlays());
+for (const b of document.querySelectorAll('#tlv-tf button')) b.addEventListener('click', () => {
+  const w = b.dataset.tf === 'w'; if (w === lvWeekly) return;
+  lvWeekly = w; for (const o of document.querySelectorAll('#tlv-tf button')) { o.classList.toggle('on', o === b); o.setAttribute('aria-pressed', String(o === b)); }
+  if (lvData?.ok === true) buildLvChart(lvData);
+});
+const LV_TC = '#1e90ff'; // 추세 채널(피보나치): blue; the base line and the closing parallel (ratio 0 and 1) solid, the other ratios dashed
+function drawLvTrend(d = lvView()) {
+  if (!lvChart) return;
+  if (lvTc) { for (const s of lvTc.series) { try { lvChart.removeSeries(s); } catch { /* gone */ } } }
+  lvTc = null;
+  const c = d?.trend?.[lvChK], on = $('tlv-tc').checked, note = $('tlv-tcnote'); note.textContent = '';
+  if (!d?.trend) { if (on) note.textContent = '추세 채널 자료를 받지 못했습니다.'; return; }
+  if (!c) { if (on) note.textContent = `추세 채널 없음(스윙 ${lvChK}봉 기준 마지막 두 고점·두 저점이 모두 높아지거나 모두 낮아지는 추세가 아니거나, 일봉이 62개 미만, 또는 첫 기준점이 250봉보다 오래됨).`; return; }
+  if (c.offscale) { if (on) note.textContent = '추세 채널이 가격 0 이하로 내려가 그리지 않았습니다.'; return; }
+  const L = LightweightCharts, series = c.levels.map(lv => { const s = lvChart.addSeries(L.LineSeries, { color: LV_TC, lineWidth: lv.r === 0 || lv.r === 1 ? 2 : 1, lineStyle: lv.r === 0 || lv.r === 1 ? L.LineStyle.Solid : L.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: on });
+    s.setData(lvPts(lv.line).map(p => ({ time: p.t, value: p.v }))); return s; });
+  lvTc = { series };
+  if (on) note.textContent = `추세 채널(파랑, 스윙 ${c.K}봉): ${c.dir === 'up' ? '상승 — 저점' : '하락 — 고점'} ${c.p1.t} · ${c.p2.t}를 이은 기준선, 반대편 ${c.dir === 'up' ? '고점' : '저점'}까지 끌어온 평행선(실선, 간격 ${Math.round(c.gap).toLocaleString('ko-KR')}), 그 사이 0.382·0.5·0.618 점선, 바깥 1.272·1.618 점선. 설명에는 수치 규칙이 없어 점 선택은 이 프로그램이 정한 구현입니다.`;
+}
+$('tlv-tc').addEventListener('change', () => drawLvTrend());
+const LV_DG_HI = '#ff9f1a', LV_DG_LO = '#2fd1a5'; // 빗각: high line amber, low line green (the page text colour is the swing channel, purple the all-period parallels)
+function drawLvDiag(d = lvView()) {
+  if (!lvChart) return;
+  if (lvDg) { for (const s of lvDg.series) { try { lvChart.removeSeries(s); } catch { /* gone */ } } }
+  lvDg = null;
+  const g = d?.diag, hiOn = $('tlv-dgh').checked, loOn = $('tlv-dgl').checked, note = $('tlv-dgnote'); note.textContent = '';
+  if (!g) { if (hiOn || loOn) note.textContent = '빗각 자료를 받지 못했습니다.'; return; }
+  const L = LightweightCharts, mk = (pts, color, on, style = L.LineStyle.Solid, w = 2) => { const s = lvChart.addSeries(L.LineSeries, { color, lineWidth: w, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: on });
+    s.setData(lvPts(pts).map(p => ({ time: p.t, value: p.v }))); return s; };
+  const series = [], msgs = [];
+  if (g.high && !g.high.offscale) { series.push(mk(g.high.line, LV_DG_HI, hiOn)); for (const lv of g.high.levels ?? []) series.push(mk(lv.line, LV_DG_HI, hiOn, lv.r === 1 ? L.LineStyle.Solid : L.LineStyle.Dashed, lv.r === 1 ? 2 : 1)); if (hiOn) msgs.push(`고점 빗각(주황): 큰 하락 전 고점 ${g.high.a.t} → 스윙 고점 ${g.high.b.t}를 이은 접선(0번선)${g.high.above ? ' · 오늘 종가는 선 위' : ''}${g.high.q ? `, 폭은 선 위로 가장 멀리 벗어난 스윙 고점 ${g.high.q.t} 기준(1번선, 0.5·1·1.5 비율선)` : ', 선 위에 확인된 스윙 고점이 없어 폭(비율선)은 없음'}`); }
+  else if (hiOn) msgs.push(g.high ? '고점 빗각이 가격 0 이하로 내려가 그리지 않았습니다' : '고점 빗각 없음(20% 이상 하락한 큰 고점이 없거나 그 아래 확인된 스윙 고점이 없음)');
+  if (g.low) { series.push(mk(g.low.line, LV_DG_LO, loOn)); if (loOn) msgs.push(`저점 빗각(초록): 스윙 저점 ${g.low.p1.t} → ${g.low.p2.t}를 이은 상승선 · ${g.low.done ? `저-저-고 완성(그 뒤 고점 ${g.low.q.t})` : '아직 저-저-고 미완성(두 번째 저점 뒤 고점이 아직 없음)'}`); }
+  else if (loOn) msgs.push('저점 빗각 없음(최근 300봉 안에 확인된 스윙 저점 두 개가 없거나 두 번째 저점이 더 낮음)');
+  lvDg = { series };
+  if (hiOn || loOn) note.textContent = msgs.join(' / ') + '. 글에는 수치 규칙이 없어 점 선택은 이 프로그램이 정한 구현입니다(스윙 10봉).';
+}
+$('tlv-dgh').addEventListener('change', () => drawLvDiag());
+$('tlv-dgl').addEventListener('change', () => drawLvDiag());
 const LV_RG = '#b07cff'; // 전체 기간 평행선: its own colour (purple), different from the swing channel (page text colour) and the orange stop line
-function drawLvRange(d = lvData) {
+function drawLvRange(d = lvView()) {
   if (!lvChart) return;
   if (lvRg) { for (const s of lvRg.series) { try { lvChart.removeSeries(s); } catch { /* gone */ } } try { lvRg.markers.detach(); } catch { /* gone */ } }
   lvRg = null;
@@ -538,7 +612,7 @@ function drawLvRange(d = lvData) {
   if (!c) { if (on) note.textContent = '전체 기간 최고가와 최저가가 같은 봉이라 선을 그을 수 없습니다.'; return; }
   if (c.offscale) { if (on) note.textContent = '전체 기간 평행선이 가격 0 이하로 내려가 그리지 않았습니다.'; return; }
   const L = LightweightCharts, mk = (pts, style) => { const s = lvChart.addSeries(L.LineSeries, { color: LV_RG, lineWidth: 2, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: on });
-    s.setData(pts.map(p => ({ time: p.t, value: p.v }))); return s; };
+    s.setData(lvPts(pts).map(p => ({ time: p.t, value: p.v }))); return s; };
   const series = [mk(c.base, L.LineStyle.Solid), mk(c.parallel, L.LineStyle.Solid), ...(c.fib || []).map(f => mk(f.line, L.LineStyle.Dashed))];
   const mkrs = [{ time: c.hi.t, position: 'aboveBar', shape: 'arrowDown', color: LV_RG, text: '최고가' }, { time: c.lo.t, position: 'belowBar', shape: 'arrowUp', color: LV_RG, text: '최저가' }].sort((a, b) => (a.time < b.time ? -1 : 1));
   lvRg = { series, markers: L.createSeriesMarkers(lvSeries, on ? mkrs : []), c };
@@ -546,7 +620,7 @@ function drawLvRange(d = lvData) {
 }
 $('tlv-rg').addEventListener('change', () => drawLvRange());
 const lvChColor = () => lvTheme().ink || '#111';
-function drawLvChannel(d = lvData) {
+function drawLvChannel(d = lvView()) {
   if (!lvChart) return;
   if (lvCh) { for (const s of lvCh.series) { try { lvChart.removeSeries(s); } catch { /* already gone */ } } }
   lvCh = null;
@@ -557,7 +631,7 @@ function drawLvChannel(d = lvData) {
   if (!c) { if (on) note.textContent = `스윙 ${lvChK}봉 채널이 지금은 없습니다(일봉이 62개 미만이거나, 최근 150봉 안에 확인된 스윙 고점이 2개 미만이거나, 채널 폭이 없음).`; return; }
   if (c.offscale) { if (on) note.textContent = '채널 선이 가격 0 이하로 내려가 그리지 않았습니다(투자자 규칙 탭도 같은 이유로 선 가격을 보여주지 않습니다).'; return; }
   const L = LightweightCharts, mk = (pts, style) => { const s = lvChart.addSeries(L.LineSeries, { color: lvChColor(), lineWidth: 2, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: on });
-    s.setData(pts.map(p => ({ time: p.t, value: p.v }))); return s; };
+    s.setData(lvPts(pts).map(p => ({ time: p.t, value: p.v }))); return s; };
   const series = [mk(c.upper, L.LineStyle.Solid), mk(c.mid, L.LineStyle.Dashed), mk(c.lower, L.LineStyle.Solid)];
   lvCh = { series, c }; zoom.disabled = !on;
   if (on) note.textContent = `채널(스윙 ${c.K}봉): 두 고점 ${c.p1.t} · ${c.p2.t}를 지나는 위쪽 선과 평행한 아래쪽 선${c.above ? ' · 오늘 종가는 위쪽 선 위' : ''}. 영상의 눈대중 선이 아니라 이 프로그램이 정한 규칙입니다.`;
@@ -573,9 +647,9 @@ $('tlv-chzoom').addEventListener('click', () => { // from a little before the fi
 for (const b of document.querySelectorAll('#tlv-chk button')) b.addEventListener('click', () => {
   lvChK = Number(b.dataset.k);
   for (const o of document.querySelectorAll('#tlv-chk button')) { o.classList.toggle('on', o === b); o.setAttribute('aria-pressed', String(o === b)); }
-  drawLvChannel();
+  drawLvChannel(); drawLvTrend(); drawLvSwing();
 });
-const lvNote = () => { const n = lvBars.length; $('tlv-live').textContent = n ? `· ${lvBars[0].t} ~ ${lvBars.at(-1).t} (토스가 준 일봉 ${n}개)${lvLiveOn ? ' · 오늘 봉에 실시간 가격 반영 중' : ''}` : ''; };
+const lvNote = () => { const n = lvBars.length; $('tlv-live').textContent = n ? `· ${lvBars[0].t} ~ ${lvBars.at(-1).t} (${lvWeekly ? '토스 일봉을 합친 주봉' : '토스가 준 일봉'} ${n}개)${lvLiveOn ? ' · 오늘 봉에 실시간 가격 반영 중' : ''}` : ''; };
 // the dotted lines on the chart are the numbers of the table, for the horizon picked above the chart; my own average price is left out while 금액 가리기 is on
 function drawLvLines() {
   if (!lvSeries) return;

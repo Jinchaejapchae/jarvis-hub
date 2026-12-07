@@ -246,6 +246,12 @@
         <div class="tlvtools">
           <span class="seg" id="tlv-hz" role="group" aria-label="차트에 그릴 기준선"><button type="button" data-hz="short" class="on" aria-pressed="true">단기 선</button><button type="button" data-hz="mid" aria-pressed="false">중기 선</button><button type="button" data-hz="long" aria-pressed="false">장기 선</button></span>
           <label class="hint"><input type="checkbox" id="tlv-ma" checked> 이동평균 20·60·200일</label>
+          <span class="seg" id="tlv-tf" role="group" aria-label="차트 봉 단위"><button type="button" data-tf="d" class="on" aria-pressed="true">일봉</button><button type="button" data-tf="w" aria-pressed="false">주봉</button></span>
+          <label class="hint"><input type="checkbox" id="tlv-ray" checked> 선 오른쪽 연장</label>
+          <label class="hint"><input type="checkbox" id="tlv-sd" checked> 스윙 고점↔저점 대각선</label>
+          <label class="hint"><input type="checkbox" id="tlv-tc" checked> 추세 채널(피보나치)</label>
+          <label class="hint"><input type="checkbox" id="tlv-dgh" checked> 고점 빗각</label>
+          <label class="hint"><input type="checkbox" id="tlv-dgl" checked> 저점 빗각</label>
           <label class="hint"><input type="checkbox" id="tlv-rg" checked> 전체 기간 평행선</label>
           <label class="hint"><input type="checkbox" id="tlv-ch" checked> 평행 채널</label>
           <span class="seg" id="tlv-chk" role="group" aria-label="채널을 정하는 스윙 봉 수"><button type="button" data-k="5" class="on" aria-pressed="true">스윙 5봉</button><button type="button" data-k="10" aria-pressed="false">스윙 10봉</button></span>
@@ -255,6 +261,9 @@
         <div id="tlv-chart"></div>
         <p class="hint" id="tlv-chnote" role="status"></p>
         <p class="hint" id="tlv-rgnote" role="status"></p>
+        <p class="hint" id="tlv-dgnote" role="status"></p>
+        <p class="hint" id="tlv-tcnote" role="status"></p>
+        <p class="hint" id="tlv-sdnote" role="status"></p>
         <p class="hint">차트: <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts™</a> · 토스 일봉 · 노랑 20일 / 파랑 60일 / 보라 200일 평균 · 굵은 실선은 기간 최고·최저, 점선은 "기간별 가격선" 탭 · 흰색(어두운 테마) 또는 검정(밝은 테마) 실선은 스윙 평행 채널의 위·아래 선(가운데는 점선), 보라색은 전체 기간 최저가·최고가 평행선(점선은 0.382·0.5·0.618 비율 선)입니다. 영상의 눈대중 선이 아니라 이 프로그램이 정한 규칙입니다. © TradingView, Inc.</p>
       </div>
       </div>
