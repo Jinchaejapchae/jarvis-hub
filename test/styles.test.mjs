@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeStyles, simulate, RULES, COST_BP, channelOverlay } from '../server/styles.mjs';
+import { computeStyles, simulate, RULES, COST_BP, channelOverlay, rangeOverlay } from '../server/styles.mjs';
 
 const K = COST_BP / 10_000;
 const near = (a, b, why) => assert.ok(Math.abs(a - b) < 1e-9, `${why}: ${a} vs ${b}`);
@@ -369,4 +369,26 @@ test('channelOverlay: K is the swing size asked for, and 61 bars is too few whil
 test('channelOverlay: unsorted or duplicated rows give the same channel as clean ones', () => {
   const clean = mk(chanBars()), messy = [...clean.slice(30), ...clean.slice(0, 30), clean[40]];
   assert.deepEqual(channelOverlay(messy, 5), channelOverlay(clean, 5));
+});
+
+// ---- 전체 기간 평행선 (구현): by hand. Lowest low 180 at bar 5, highest high 240 at bar 25 -> line slope (240 - 180) / 20 = 3 per bar.
+function rangeRows() {
+  const rows = []; for (let i = 0; i < 40; i++) rows.push([200, 210, 195, 200]);
+  rows[5] = [190, 192, 180, 185]; rows[25] = [230, 240, 228, 235];
+  return rows;
+}
+test('rangeOverlay by hand: base line through the lowest low and the highest high, the parallel through the bar farthest from it', () => {
+  const rows = rangeRows(), o = rangeOverlay(mk(rows)), last = 39, line = k => 180 + 3 * (k - 5);
+  assert.deepEqual(o.lo, { t: day(5), l: 180 }); assert.deepEqual(o.hi, { t: day(25), h: 240 }); assert.equal(o.rising, true);
+  assert.deepEqual(o.base.map(p => p.t), [day(5), day(last)]); near(o.base[0].v, 180, 'base at the low'); near(o.base[1].v, line(last), 'base at the last bar');
+  // bars 6..39 are 195 / 210: farthest above the line is bar 6 (210 - 183 = 27), farthest below is bar 39 (195 - 282 = -87): the parallel goes below, 87 away
+  let up = 0, dn = 0; for (let k = 5; k <= last; k++) { up = Math.max(up, rows[k][1] - line(k)); dn = Math.min(dn, rows[k][2] - line(k)); }
+  const gap = up >= -dn ? up : dn; assert.equal(o.side, 'below'); assert.equal(gap, -87); near(o.gap, Math.abs(gap), 'gap'); near(o.parallel[1].v - o.base[1].v, gap, 'parallel offset at the last bar'); near(o.parallel[0].v - o.base[0].v, gap, 'parallel stays parallel');
+});
+test('rangeOverlay: falling when the high comes first, parallel on the side that strays most, null for one bar or the same bar, offscale below zero', () => {
+  const rows = []; for (let i = 0; i < 30; i++) rows.push([100, 101, 99, 100]); rows[3] = [100, 150, 99, 100]; rows[20] = [100, 101, 60, 65];
+  const o = rangeOverlay(mk(rows)); assert.equal(o.rising, false); assert.equal(o.hi.t, day(3)); assert.equal(o.lo.t, day(20)); // line from (3,150) to (20,60), slope -90/17
+  assert.equal(rangeOverlay(mk([[1, 2, 1, 2]])), null); assert.equal(rangeOverlay(mk(flat(10))), null, 'every bar has the same high and low: the extremes are one bar');
+  const steep = rows.map(r => [...r]); steep[20] = [100, 101, 20, 25]; // line (3,150) -> (20,20), slope -130/17: at bar 29 it is 20 - 130 * 9 / 17 < 0
+  assert.deepEqual(rangeOverlay(mk(steep)), { offscale: true });
 });
