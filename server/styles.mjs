@@ -89,11 +89,13 @@ function majorTops(bars, i) {
 /** 고점 빗각 (구현; the way the Nasdaq example on the reference chart is drawn): the falling line from a major top through the later swing high (confirmed at bar i, before price got back above the top)
  *  that leaves every other such swing high below it (the shallowest line = the tangent). The latest major top that has such a swing high is used (the reference chart keeps the 2021 top after later all-time highs
  *  until a newer major top has its own line). Width = the swing high farthest above that line (confirmed, after the top, may be above the old top): the ratio-1 parallel;
- *  ratio lines at 0.5 / 1 / 1.5 of that width. gap = 0 and no levels when no swing high lies above the line. null when there is no major top or no swing high under it. */
+ *  (for an older top, only swing highs before the next major top count). Ratio lines at 0.5 / 1 / 1.5 of that width. gap = 0 and no levels when no swing high lies above the line. null when there is no major top or no swing high under it. */
 function highDiagAt(bars, i) {
   const swings = swingHighs(bars, DIAG_K);
-  for (const m of majorTops(bars, i)) {
-    const sh = swings.filter(p => p > m.a && p + DIAG_K <= i); let b = -1, best = -Infinity;
+  const tops = majorTops(bars, i);
+  for (let k = 0; k < tops.length; k++) {
+    const m = tops[k], until = k > 0 ? tops[k - 1].a : Infinity; // an older top's width only looks at swing highs before the next (newer) major top, so it does not jump when that top is confirmed
+    const sh = swings.filter(p => p > m.a && p < until && p + DIAG_K <= i); let b = -1, best = -Infinity;
     for (const p of sh) { if (p > m.end || !(bars[p].h < bars[m.a].h)) continue; const sl = (bars[p].h - bars[m.a].h) / (p - m.a); if (sl >= best) { best = sl; b = p; } }
     if (b < 0) continue;
     const a = m.a, slope = best, line = x => bars[a].h + slope * (x - a);

@@ -519,6 +519,8 @@ test('diagOverlay high keeps the old major top while a newer major top has no sw
   const rows = fibRows(); rows[111] = [225, 300, 224, 290]; for (let i = 112; i <= 115; i++) rows[i] = [210, 220, 200, 205]; // new all-time high 300, then 200 (-33 %): a newer major top, but no swing high after it is confirmed
   const o = diagOverlay(mk(rows)).high;
   assert.deepEqual(o.a, { t: day(20), h: 200 }, 'falls back to the older top'); assert.deepEqual(o.b, { t: day(70), h: 160 }); assert.deepEqual(o.q, { t: day(100), h: 230 }); near(o.gap, 94, 'width unchanged');
+  const later = fibRows(); later[111] = [225, 300, 224, 290]; for (let i = 112; i <= 130; i++) later[i] = [210, 220, 200, 205]; // bar 111 is a swing high by bar 121, but it is the newer top: the older top's width must not jump
+  const o2 = diagOverlay(mk(later)).high; assert.deepEqual(o2.a, { t: day(20), h: 200 }); assert.deepEqual(o2.q, { t: day(100), h: 230 }); near(o2.gap, 94, 'width still 94 after the newer top is confirmed');
 });
 test('diag_fib1 / diag_fib05 by hand: yesterday above the line, today\'s low reaches it, today closes above it', () => {
   const s1 = fibStyle(fibRows(), 'diag_fib1'); assert.deepEqual(s1.conds.map(c => c.ok), [true, true, true]); assert.equal(s1.signal, true);
