@@ -499,7 +499,7 @@ function lvApplyTheme() {
   if (!lvChart) return;
   const c = lvTheme();
   lvChart.applyOptions({ layout: { background: { type: 'solid', color: 'transparent' }, textColor: c.text }, grid: { vertLines: { color: c.line }, horzLines: { color: c.line } }, rightPriceScale: { borderColor: c.line }, timeScale: { borderColor: c.line } });
-  if (lvCh) { for (const s of lvCh.series) s.applyOptions({ color: c.ink || '#111' }); lvCh.markers.setMarkers(lvChMarkers(lvCh.c)); } // a theme switch recolours the channel
+  if (lvCh) { for (const s of lvCh.series) s.applyOptions({ color: c.ink || '#111' }); } // a theme switch recolours the channel
   lvSeries?.applyOptions({ upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down });
 }
 function destroyLvChart() {
@@ -539,17 +539,16 @@ function drawLvRange(d = lvData) {
   if (c.offscale) { if (on) note.textContent = '전체 기간 평행선이 가격 0 이하로 내려가 그리지 않았습니다.'; return; }
   const L = LightweightCharts, mk = (pts, style) => { const s = lvChart.addSeries(L.LineSeries, { color: LV_RG, lineWidth: 2, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: on });
     s.setData(pts.map(p => ({ time: p.t, value: p.v }))); return s; };
-  const series = [mk(c.base, L.LineStyle.Solid), mk(c.parallel, L.LineStyle.Solid)];
+  const series = [mk(c.base, L.LineStyle.Solid), mk(c.parallel, L.LineStyle.Solid), ...(c.fib || []).map(f => mk(f.line, L.LineStyle.Dashed))];
   const mkrs = [{ time: c.hi.t, position: 'aboveBar', shape: 'arrowDown', color: LV_RG, text: '최고가' }, { time: c.lo.t, position: 'belowBar', shape: 'arrowUp', color: LV_RG, text: '최저가' }].sort((a, b) => (a.time < b.time ? -1 : 1));
   lvRg = { series, markers: L.createSeriesMarkers(lvSeries, on ? mkrs : []), c };
-  if (on) note.textContent = `전체 기간 평행선: 최저가(${c.lo.t})와 최고가(${c.hi.t})를 잇는 ${c.rising ? '오름' : '내림'} 선, 그리고 그 선에서 가장 멀리 벗어난 ${c.side === 'above' ? '고가' : '저가'}를 지나는 평행선(간격 ${Math.round(c.gap).toLocaleString('ko-KR')}). 영상의 눈대중 선이 아니라 이 프로그램이 정한 규칙입니다.`;
+  if (on) note.textContent = `전체 기간 평행선: 최저가(${c.lo.t})와 최고가(${c.hi.t})를 잇는 ${c.rising ? '오름' : '내림'} 선, 그 선에서 가장 멀리 벗어난 ${c.side === 'above' ? '고가' : '저가'}를 지나는 평행선(간격 ${Math.round(c.gap).toLocaleString('ko-KR')}), 그 사이를 0.382·0.5·0.618 비율로 나눈 점선 평행선 3개. 영상의 눈대중 선이 아니라 이 프로그램이 정한 규칙입니다.`;
 }
 $('tlv-rg').addEventListener('change', () => drawLvRange());
 const lvChColor = () => lvTheme().ink || '#111';
-const lvChMarkers = c => [{ time: c.p1.t, position: 'aboveBar', shape: 'circle', color: lvChColor(), text: '고점1' }, { time: c.p2.t, position: 'aboveBar', shape: 'circle', color: lvChColor(), text: '고점2' }];
 function drawLvChannel(d = lvData) {
   if (!lvChart) return;
-  if (lvCh) { for (const s of lvCh.series) { try { lvChart.removeSeries(s); } catch { /* already gone */ } } try { lvCh.markers.detach(); } catch { /* already gone */ } }
+  if (lvCh) { for (const s of lvCh.series) { try { lvChart.removeSeries(s); } catch { /* already gone */ } } }
   lvCh = null;
   const c = d?.channels?.[lvChK], on = $('tlv-ch').checked, note = $('tlv-chnote'), zoom = $('tlv-chzoom'); note.textContent = '';
   if (lvZoomed) { try { lvChart.timeScale().fitContent(); } catch { /* chart gone */ } } // K / checkbox changed while zoomed: back to the whole history
@@ -560,8 +559,7 @@ function drawLvChannel(d = lvData) {
   const L = LightweightCharts, mk = (pts, style) => { const s = lvChart.addSeries(L.LineSeries, { color: lvChColor(), lineWidth: 2, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: on });
     s.setData(pts.map(p => ({ time: p.t, value: p.v }))); return s; };
   const series = [mk(c.upper, L.LineStyle.Solid), mk(c.mid, L.LineStyle.Dashed), mk(c.lower, L.LineStyle.Solid)];
-  const markers = L.createSeriesMarkers(lvSeries, on ? lvChMarkers(c) : []);
-  lvCh = { series, markers, c }; zoom.disabled = !on;
+  lvCh = { series, c }; zoom.disabled = !on;
   if (on) note.textContent = `채널(스윙 ${c.K}봉): 두 고점 ${c.p1.t} · ${c.p2.t}를 지나는 위쪽 선과 평행한 아래쪽 선${c.above ? ' · 오늘 종가는 위쪽 선 위' : ''}. 영상의 눈대중 선이 아니라 이 프로그램이 정한 규칙입니다.`;
 }
 $('tlv-ch').addEventListener('change', () => drawLvChannel());

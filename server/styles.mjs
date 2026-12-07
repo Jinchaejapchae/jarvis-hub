@@ -180,7 +180,9 @@ export function channelOverlay(rows, K) {
 
 /** 전체 기간 평행선 (구현): the line through the all-period lowest low and highest high, and the parallel line through the bar farthest from it on the
  *  side where the bars stray the most (the highest high above it, or the lowest low below it). Both run from the earlier of the two extremes to the last bar.
+ *  Between the two, parallels at 0.382 / 0.5 / 0.618 of the gap (피보나치 비율, `fib`).
  *  null with fewer than 2 bars or when the two extremes are the same bar; { offscale: true } when a line reaches a price of zero or less. */
+export const RANGE_FIB = [0.382, 0.5, 0.618]; // 구현: spacing of the in-between parallels as a share of the base-to-outer gap
 export function rangeOverlay(rows) {
   const bars = cleanBars(rows), n = bars.length; if (n < 2) return null;
   let iH = 0, iL = 0; for (let k = 1; k < n; k++) { if (bars[k].h > bars[iH].h) iH = k; if (bars[k].l < bars[iL].l) iL = k; }
@@ -190,7 +192,8 @@ export function rangeOverlay(rows) {
   const side = up >= -dn ? 'above' : 'below', gap = side === 'above' ? up : dn, f = k => line(k) + gap;
   if (!(Math.min(line(a), line(n - 1), f(a), f(n - 1)) > 0)) return { offscale: true };
   const seg = g => [{ t: bars[a].t, v: g(a) }, { t: bars[n - 1].t, v: g(n - 1) }];
-  return { hi: { t: bars[iH].t, h: bars[iH].h }, lo: { t: bars[iL].t, l: bars[iL].l }, rising: iL < iH, base: seg(line), parallel: seg(f), side, gap: Math.abs(gap) };
+  const fib = RANGE_FIB.map(r => ({ r, line: seg(k => line(k) + gap * r) }));
+  return { fib, hi: { t: bars[iH].t, h: bars[iH].h }, lo: { t: bars[iL].t, l: bars[iL].l }, rising: iL < iH, base: seg(line), parallel: seg(f), side, gap: Math.abs(gap) };
 }
 
 /** Throws a plain sentence when there is too little data for anything. Otherwise { asOf, price, styles[] }. */
