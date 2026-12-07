@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { weeklyRows } from '../server/levels.mjs';
-import { computeStyles, simulate, RULES, COST_BP, channelOverlay, rangeOverlay, diagOverlay, trendChannel, swingDiagOverlay, viewOverlays } from '../server/styles.mjs';
+import { computeStyles, simulate, RULES, COST_BP, channelOverlay, rangeOverlay, diagOverlay, trendChannel, protractorChannel, swingDiagOverlay, viewOverlays } from '../server/styles.mjs';
 
 const K = COST_BP / 10_000;
 const near = (a, b, why) => assert.ok(Math.abs(a - b) < 1e-9, `${why}: ${a} vs ${b}`);
@@ -489,8 +489,38 @@ test('weeklyRows by hand: Monday-to-Sunday weeks labelled with the Monday, open 
   assert.deepEqual([w[0].t, w[0].o, w[0].h, w[0].l, w[0].c, w[0].v], ['2026-12-07', 10, 16, 8, 12, 650]); assert.deepEqual([w[1].t, w[1].o, w[1].h, w[1].l, w[1].c, w[1].v], ['2026-12-14', 9, 10, 8, 9, null]);
   assert.ok(w[0].ms < w[1].ms);
 });
+// ---- 각도기 채널 (인범 각도기 제조법): base line through the last two swing highs, ratio 1 through the swing low between them, lines at 0.5 steps (0 .. 2.5)
+// K = 5: swing highs 1150 (bar 20) and 1180 (bar 50): slope 1 per bar, line(x) = 1150 + (x - 20); swing low 980 at bar 35: line(35) = 1165, gap = 185. Last bar 110: line = 1240.
+function protRows() {
+  const rows = []; for (let i = 0; i < 111; i++) rows.push([1000, 1001, 999, 1000]);
+  rows[20] = [1100, 1150, 1099, 1120]; rows[50] = [1100, 1180, 1099, 1120]; rows[35] = [990, 991, 980, 985]; return rows;
+}
+test('protractorChannel: 0 through the last two swing highs, 1 through the swing low between them, 0.5 steps', () => {
+  const o = protractorChannel(mk(protRows()), 5);
+  assert.deepEqual(o.h1, { t: day(20), v: 1150 }); assert.deepEqual(o.h2, { t: day(50), v: 1180 }); assert.deepEqual(o.low, { t: day(35), v: 980 }); near(o.gap, 185, 'gap'); near(o.m, 1, 'slope per bar');
+  assert.deepEqual(o.levels.map(l => l.r), [0, 0.5, 1, 1.5, 2, 2.5]);
+  for (const l of o.levels) { assert.deepEqual(l.line.map(p => p.t), [day(20), day(110)]); near(l.line[0].v, 1150 - 185 * l.r, `ratio ${l.r} at the first high`); near(l.line[1].v, 1240 - 185 * l.r, `ratio ${l.r} at the last bar`); }
+  assert.equal(o.levels.find(l => l.r === 1).line[0].v + 0, 965, 'ratio 1 at the first high: 1150 - 185');
+});
+test('protractorChannel: the lowest swing low between the two highs; none / too few / stale / unconfirmed gives null', () => {
+  const two = protRows(); two[28] = [990, 991, 940, 985]; near(protractorChannel(mk(two), 5).low.v, 940, 'the lower of two swing lows between the highs'); near(protractorChannel(mk(two), 5).gap, (1150 + 8) - 940, 'gap from the lower low (line(28) = 1158)');
+  const outside = protRows(); outside[10] = [990, 991, 900, 985]; outside[70] = [990, 991, 900, 985]; near(protractorChannel(mk(outside), 5).low.v, 980, 'swing lows before the first or after the second high do not count');
+  const none = protRows(); none[35] = [1000, 1001, 999, 1000]; assert.equal(protractorChannel(mk(none), 5), null, 'no swing low between the highs');
+  const one = protRows(); one[20] = [1000, 1001, 999, 1000]; assert.equal(protractorChannel(mk(one), 5), null, 'one swing high only');
+  assert.equal(protractorChannel(mk(protRows().slice(0, 55)), 5), null, 'bar 50 is not confirmed yet (5 bars after it needed)');
+  assert.equal(protractorChannel(mk(protRows().slice(0, 61)), 5), null, 'fewer than 62 bars');
+  const stale = protRows(); for (let i = 111; i < 320; i++) stale.push([1000, 1001, 999, 1000]); assert.equal(protractorChannel(mk(stale), 5), null, 'first high older than 250 bars');
+});
+test('protractorChannel: a level that would reach a price of zero or less is left out; the base line or ratio 1 gone: offscale', () => {
+  const low = protRows().map(r => r.map(v => v * 0.15)); // prices x 0.15: ratio 2.5 at the first high = 172.5 - 27.75 * 2.5 = 103.1 > 0
+  assert.equal(protractorChannel(mk(low), 5).levels.length, 6);
+  const deep = protRows(); deep[35] = [990, 991, 20, 985]; // gap = 1165 - 20 = 1145: ratio 1 at the first high = 1150 - 1145 > 0, ratio 1.5 = 1150 - 1717.5 < 0
+  const d = protractorChannel(mk(deep), 5); assert.deepEqual(d.levels.map(l => l.r), [0, 0.5, 1], 'levels below zero dropped');
+  const gone = protRows(); gone[35] = [990, 991, 1, 985]; gone[20] = [100, 1150, 99, 120]; // gap 1164: ratio 1 = 1150 - 1164 < 0
+  assert.deepEqual(protractorChannel(mk(gone), 5), { K: 5, offscale: true });
+});
 test('viewOverlays has every line set, per swing size', () => {
-  const o = viewOverlays(mk(trendRows())); assert.deepEqual(Object.keys(o).sort(), ['channels', 'diag', 'range', 'swing', 'trend']);
+  const o = viewOverlays(mk(trendRows())); assert.deepEqual(Object.keys(o).sort(), ['channels', 'diag', 'protractor', 'range', 'swing', 'trend']);
   for (const k of ['channels', 'trend', 'swing']) assert.deepEqual(Object.keys(o[k]).sort(), ['10', '5']);
 });
 

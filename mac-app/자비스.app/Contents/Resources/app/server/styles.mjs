@@ -299,6 +299,24 @@ export function trendChannel(rows, K) {
   return { K, dir: up ? 'up' : 'down', p1: { t: bars[p1].t, v: bars[p1][key] }, p2: { t: bars[p2].t, v: bars[p2][key] }, gap: Math.abs(gap), levels };
 }
 
+/** 각도기 채널 (구현; the way the "인범 각도기 제조법" short draws TradingView's Fib Channel): the base line (0) runs through the LAST TWO confirmed swing highs (K bars each side);
+ *  the parallel through the lowest confirmed swing low between them is ratio 1; the other lines are equally spaced at 0.5 steps (0 / 0.5 / 1 / 1.5 / 2 / 2.5, going away from the base line past the low).
+ *  The video gives no numeric rule for picking the three points (they are this program's choice), nor entry / exit rules. A level that would reach a price of zero or less at either end is left out.
+ *  Lines run from the first swing high to the last bar (the chart extends them to the left edge and, optionally, to the right). null without two swing highs, a swing low between them, or when the first
+ *  high is older than 250 bars; { K, offscale: true } when the base line or ratio 1 cannot be drawn. { K, h1, h2, low, gap, m, levels: [{ r, line }] } otherwise (m = price change per bar). */
+export const PROTRACTOR_LEVELS = [0, 0.5, 1, 1.5, 2, 2.5];
+export function protractorChannel(rows, K) {
+  const bars = cleanBars(rows), i = bars.length - 1; if (bars.length < 62) return null;
+  const hs = swingHighs(bars, K).filter(p => p + K <= i); if (hs.length < 2) return null;
+  const [h1, h2] = hs.slice(-2); if (h1 < i - 250) return null;
+  let pl = -1; for (const p of swingLows(bars, K)) if (p > h1 && p < h2 && p + K <= i && (pl < 0 || bars[p].l < bars[pl].l)) pl = p;
+  if (pl < 0) return null;
+  const m = (bars[h2].h - bars[h1].h) / (h2 - h1), line = x => bars[h1].h + m * (x - h1), gap = line(pl) - bars[pl].l; if (!(gap > 0)) return null;
+  const levels = PROTRACTOR_LEVELS.map(r => ({ r, f: x => line(x) - gap * r })).filter(L => Math.min(L.f(h1), L.f(i)) > 0).map(L => ({ r: L.r, line: [{ t: bars[h1].t, v: L.f(h1) }, { t: bars[i].t, v: L.f(i) }] }));
+  if (!levels.some(L => L.r === 0) || !levels.some(L => L.r === 1)) return { K, offscale: true };
+  return { K, h1: { t: bars[h1].t, v: bars[h1].h }, h2: { t: bars[h2].t, v: bars[h2].h }, low: { t: bars[pl].t, v: bars[pl].l }, gap, m, levels };
+}
+
 /** 전체 기간 평행선 (구현): the line through the all-period lowest low and highest high, and the parallel line through the bar farthest from it on the
  *  side where the bars stray the most (the highest high above it, or the lowest low below it). Both run from the earlier of the two extremes to the last bar.
  *  Between the two, parallels at 0.382 / 0.5 / 0.618 of the gap (피보나치 비율, `fib`).
@@ -328,7 +346,7 @@ export function swingDiagOverlay(rows, K) {
 }
 /** Every line the chart draws for one set of bars (daily or weekly), as the levels route returns them. */
 export function viewOverlays(rows) {
-  return { channels: { 5: channelOverlay(rows, 5), 10: channelOverlay(rows, 10) }, range: rangeOverlay(rows), diag: diagOverlay(rows), trend: { 5: trendChannel(rows, 5), 10: trendChannel(rows, 10) }, swing: { 5: swingDiagOverlay(rows, 5), 10: swingDiagOverlay(rows, 10) } };
+  return { channels: { 5: channelOverlay(rows, 5), 10: channelOverlay(rows, 10) }, range: rangeOverlay(rows), diag: diagOverlay(rows), trend: { 5: trendChannel(rows, 5), 10: trendChannel(rows, 10) }, protractor: { 5: protractorChannel(rows, 5), 10: protractorChannel(rows, 10) }, swing: { 5: swingDiagOverlay(rows, 5), 10: swingDiagOverlay(rows, 10) } };
 }
 
 /** Throws a plain sentence when there is too little data for anything. Otherwise { asOf, price, styles[] }. */
