@@ -493,3 +493,38 @@ test('viewOverlays has every line set, per swing size', () => {
   const o = viewOverlays(mk(trendRows())); assert.deepEqual(Object.keys(o).sort(), ['channels', 'diag', 'range', 'swing', 'trend']);
   for (const k of ['channels', 'trend', 'swing']) assert.deepEqual(Object.keys(o[k]).sort(), ['10', '5']);
 });
+
+// ---- 고점 빗각, the reference chart's way: major top (a fall of 20 % or more after it) -> tangent through the later swing highs -> width from the swing high farthest above the line -> ratio lines 0.5 / 1 / 1.5
+// Top 200 at bar 20 (then 100: -50 %); swing highs 150 (bar 40) and 160 (bar 70) below it, the shallowest line goes through bar 70: L(x) = 200 - 0.8 (x - 20).
+// Bar 100 (230) is above the old top: it is not a candidate for the line, but it is the swing high farthest above the line: 230 - L(100) = 230 - 136 = 94 = the ratio-1 width. It is itself no major top (bars after it stay at 225).
+function fibRows() {
+  const rows = []; for (let i = 0; i < 111; i++) rows.push([100, 101, 99, 100]);
+  rows[20] = [150, 200, 149, 160]; rows[40] = [140, 150, 139, 145]; rows[70] = [150, 160, 149, 155]; rows[100] = [225, 230, 224, 228];
+  for (let i = 101; i <= 110; i++) rows[i] = [225, 226, 224, 225];
+  rows[110] = [225, 226, 220, 224]; // the low reaches the ratio-1 line (222) and the close stays above it
+  return rows;
+}
+const fibStyle = (rows, key) => computeStyles(mk(rows)).styles.find(x => x.key === key);
+test('diagOverlay high, reference-chart way: the tangent from the major top, width from the farthest swing high above it, ratio lines 0.5 / 1 / 1.5', () => {
+  const o = diagOverlay(mk(fibRows())).high;
+  assert.deepEqual(o.a, { t: day(20), h: 200 }); assert.deepEqual(o.b, { t: day(70), h: 160 }, 'the shallowest line, not the first swing high (bar 40)'); assert.deepEqual(o.q, { t: day(100), h: 230 }); near(o.gap, 94, 'width');
+  assert.deepEqual(o.line.map(p => p.t), [day(20), day(110)]); near(o.line[0].v, 200, 'at the top'); near(o.line[1].v, 128, 'base at the last bar (200 - 0.8 * 90)');
+  assert.deepEqual(o.levels.map(l => l.r), [0.5, 1, 1.5]);
+  for (const l of o.levels) { near(l.line[0].v, 200 + 94 * l.r, `ratio ${l.r} at the top`); near(l.line[1].v, 128 + 94 * l.r, `ratio ${l.r} at the last bar`); }
+  const none = fibRows(); none[100] = [100, 101, 99, 100]; for (let i = 101; i <= 110; i++) none[i] = [100, 101, 99, 100]; assert.deepEqual(diagOverlay(mk(none)).high.levels, [], 'no swing high above the line: the line only, no width');
+  const small = fibRows().map(r => r.map(v => v * 0.9)); small[20] = [150, 170, 149, 160]; small[40] = [140, 150, 139, 145]; // a top that was never followed by a 20 % fall is no major top
+  for (let i = 21; i < 111; i++) small[i] = [160, 161, 159, 160]; assert.equal(diagOverlay(mk(small)).high, null);
+});
+test('diagOverlay high keeps the old major top while a newer major top has no swing high under it yet (the reference chart keeps the 2021 top after later highs)', () => {
+  const rows = fibRows(); rows[111] = [225, 300, 224, 290]; for (let i = 112; i <= 115; i++) rows[i] = [210, 220, 200, 205]; // new all-time high 300, then 200 (-33 %): a newer major top, but no swing high after it is confirmed
+  const o = diagOverlay(mk(rows)).high;
+  assert.deepEqual(o.a, { t: day(20), h: 200 }, 'falls back to the older top'); assert.deepEqual(o.b, { t: day(70), h: 160 }); assert.deepEqual(o.q, { t: day(100), h: 230 }); near(o.gap, 94, 'width unchanged');
+});
+test('diag_fib1 / diag_fib05 by hand: yesterday above the line, today\'s low reaches it, today closes above it', () => {
+  const s1 = fibStyle(fibRows(), 'diag_fib1'); assert.deepEqual(s1.conds.map(c => c.ok), [true, true, true]); assert.equal(s1.signal, true);
+  near(s1.levels.line, 128 - 0.8 + 94, 'the ratio-1 line one bar after today (221.2)'); assert.equal(s1.levels.above, true);
+  const s5 = fibStyle(fibRows(), 'diag_fib05'); assert.deepEqual(s5.conds.map(c => c.ok), [true, true, false], 'the 0.5 line is at 175: the low 220 never came down to it'); assert.equal(s5.signal, false);
+  const away = fibRows(); away[110] = [225, 226, 224, 225]; assert.deepEqual(fibStyle(away, 'diag_fib1').conds.map(c => c.ok), [true, true, false], 'low 224 is above the line 222');
+  const under = fibRows(); under[110] = [225, 226, 200, 210]; under[109] = [225, 226, 224, 225]; assert.deepEqual(fibStyle(under, 'diag_fib1').conds.map(c => c.ok), [true, true, false], 'close 210 under the line');
+  const rule = RULES.find(r => r.key === 'diag_fib1'); assert.equal(rule.exit(110, mk(under)), true); assert.equal(rule.exit(110, mk(fibRows())), false); assert.equal(rule.stop(), null);
+});

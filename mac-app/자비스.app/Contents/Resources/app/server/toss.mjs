@@ -366,17 +366,18 @@ export function createToss({ keyFile = null, creds = () => keychainCreds(process
   const candleRow = r => ({ t: time(r?.timestamp), o: num(r?.openPrice), h: num(r?.highPrice), l: num(r?.lowPrice), c: num(r?.closePrice), v: num(r?.volume) });
   const candleOk = r => r.t && [r.o, r.h, r.l, r.c].every(x => x !== null && x > 0) && r.h >= r.l && r.o <= r.h && r.o >= r.l && r.c <= r.h && r.c >= r.l;
   const candleRefused = e => (e instanceof TossError && e.kind === 'other' ? new TossError('other', '이 종목의 봉을 받지 못했습니다 (종목 코드를 확인하세요. 1분봉은 일부 종목에서 지원되지 않을 수 있습니다)') : e);
-  /** Up to `need` bars of one native unit ('1m' or '1d'), following the spec's `nextBefore` page by page (at most 200 per call, 6 calls). Oldest first. */
-  async function candlePages(code, unit, need) {
+  /** Up to `need` bars of one native unit ('1m' or '1d'), following the spec's `nextBefore` page by page (at most 200 per call, 13 calls). Oldest first.
+   *  `min` (default `need`): the bars that must arrive for the answer to count as complete. Bars beyond `min` are a bonus: running out of time or a failing page after `min` bars is not "partial". */
+  async function candlePages(code, unit, need, min = need) {
     const byTime = new Map(); let before = null, currency = null, complete = false, partial = false;
     const t0 = now();
-    for (let page = 0; page < 6 && byTime.size < need; page++) {
-      if (page > 0 && now() - t0 > 12_000) { partial = true; break; } // the caller (relay 25 s, page 20 s) must not run out first: show what is gathered
+    for (let page = 0; page < 13 && byTime.size < need; page++) {
+      if (page > 0 && now() - t0 > (byTime.size >= min ? 8_000 : 12_000)) { partial = byTime.size < min; break; } // the caller (relay 25 s, page 20 s) must not run out first: show what is gathered (the bonus bars only get 8 s)
       let res;
       try { res = await get('/api/v1/candles', { query: { symbol: code, interval: unit, count: Math.min(200, need - byTime.size + (before ? 1 : 0)), before } }); } catch (e) {
         if (page === 0) throw candleRefused(e);
         if (e instanceof TossError && FATAL.has(e.kind) && e.kind !== 'network') throw e; // the key is gone: not a short history
-        partial = true; break; // a later page failed (a timeout included): the bars gathered so far are shown
+        partial = byTime.size < min; break; // a later page failed (a timeout included): the bars gathered so far are shown
       }
       const before0 = byTime.size;
       for (const raw of (Array.isArray(res?.candles) ? res.candles : []).slice(0, 200)) { const r = candleRow(raw); if (candleOk(r) && !byTime.has(Date.parse(r.t))) byTime.set(Date.parse(r.t), r); }
@@ -413,6 +414,7 @@ export function createToss({ keyFile = null, creds = () => keychainCreds(process
   }
 
   /** Up to ~1,000 daily bars (Toss gives at most 1,200 days) for the moving-average backtest: market data only, oldest first. */
+  const DAILY_NEED = 2500;
   function dailyHistory({ symbol } = {}) {
     const code = sym(symbol)?.toUpperCase() ?? null;
     if (!code) return Promise.reject(new TossError('other', '종목 코드가 올바르지 않습니다'));
@@ -420,7 +422,7 @@ export function createToss({ keyFile = null, creds = () => keychainCreds(process
     candleKeys.delete(key); candleKeys.add(key);
     while (candleKeys.size > 40) { const old = candleKeys.values().next().value; candleKeys.delete(old); cache.drop(old); }
     return cache(key, 300_000, async () => {
-      const { rows, currency, partial } = await candlePages(code, '1d', 1000);
+      const { rows, currency, partial } = await candlePages(code, '1d', DAILY_NEED, 1000); // 1000 bars (about 4 years) must arrive; up to 2500 (about 10 years) when time allows: the 고점 빗각 starts at a top that can be 5 years old
       if (partial) cache.drop(key);
       return { symbol: code, currency, candles: rows, partial: partial === true };
     });

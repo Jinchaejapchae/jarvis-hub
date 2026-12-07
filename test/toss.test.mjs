@@ -1254,7 +1254,7 @@ test('styles route: needs x-jarvis, reads daily bars only, says in plain words w
   const get = (p, h = { 'x-jarvis': '1' }) => fetch(`http://127.0.0.1:${port}${p}`, { headers: h });
   assert.equal((await get('/api/toss/styles?symbol=005930', {})).status, 403);
   const text = await (await get('/api/toss/styles?symbol=005930')).text(), r = JSON.parse(text);
-  assert.equal(r.ok, true); assert.equal(r.bars, 200); assert.deepEqual(r.styles.map(x => x.key), ['turtle20', 'turtle55', 'minervini', 'darvas', 'channel5', 'channel10', 'diag_high', 'oneil', 'high52']);
+  assert.equal(r.ok, true); assert.equal(r.bars, 200); assert.deepEqual(r.styles.map(x => x.key), ['turtle20', 'turtle55', 'minervini', 'darvas', 'channel5', 'channel10', 'diag_high', 'diag_fib1', 'diag_fib05', 'oneil', 'high52']);
   const by = k => r.styles.find(x => x.key === k);
   assert.equal(by('turtle20').ok, true); assert.equal(by('turtle20').conds.length, 1); assert.equal(by('oneil').ok, true);
   assert.equal(by('minervini').ok, false); assert.match(by('minervini').reason, /251개 이상 필요한데 200개뿐/);
@@ -1264,6 +1264,29 @@ test('styles route: needs x-jarvis, reads daily bars only, says in plain words w
   assert.notEqual((await (await get('/api/toss/styles?symbol=..%2Fx')).json()).ok, true);
 });
 
+// a Toss that has 2400 daily bars: 200 per page, nextBefore pointing at the oldest bar of the page
+function pagedDays(total) {
+  const day = i => new Date(Date.UTC(2020, 0, 1) + i * 86_400_000).toISOString().slice(0, 10) + 'T00:00:00+09:00';
+  return { '/api/v1/candles': c => {
+    const before = c.query.before ? Date.parse(c.query.before) : Infinity, all = Array.from({ length: total }, (_, i) => i).filter(i => Date.parse(day(i)) < before).slice(-Math.min(200, Number(c.query.count)));
+    const rows = all.reverse().map(i => ({ timestamp: day(i), openPrice: '100', highPrice: '101', lowPrice: '99', closePrice: '100', volume: '1000', currency: 'KRW' }));
+    return json(200, { result: { candles: rows, nextBefore: all.length && all.at(-1) > 0 ? day(all.at(-1)) : null } });
+  } };
+}
+test('dailyHistory gathers up to 2500 daily bars (13 pages), the first 1000 are required, the rest is a bonus', async () => {
+  const { toss, srv } = make(pagedDays(2400));
+  const h = await toss.dailyHistory({ symbol: '005930' });
+  assert.equal(h.candles.length, 2400, 'all 2400 bars of the history'); assert.equal(h.partial, false);
+  assert.equal(srv.calls.filter(c => c.path === '/api/v1/candles').length, 12, '12 pages of 200');
+  assert.ok(h.candles[0].t < h.candles.at(-1).t, 'oldest first');
+});
+test('dailyHistory: a slow or failing page after 1000 bars is not "partial"; before 1000 bars it is', async () => {
+  let page = 0; const over = pagedDays(2400);
+  const base = over['/api/v1/candles']; over['/api/v1/candles'] = (c, n) => { page++; if (page >= 7) return json(500, { error: { code: 'x' } }); return base(c, n); };
+  const ok = await make(over).toss.dailyHistory({ symbol: '005930' }); assert.equal(ok.candles.length, 1200, '6 good pages'); assert.equal(ok.partial, false, 'more than 1000 bars arrived: the answer counts as complete');
+  page = 0; const over2 = pagedDays(2400), base2 = over2['/api/v1/candles']; over2['/api/v1/candles'] = (c, n) => { page++; if (page >= 4) return json(500, { error: { code: 'x' } }); return base2(c, n); };
+  const bad = await make(over2).toss.dailyHistory({ symbol: '005930' }); assert.equal(bad.candles.length, 600); assert.equal(bad.partial, true, 'fewer than 1000 bars: partial, so the next look tries again');
+});
 test('dailyHistory goes through the relay too, and returns the bars oldest first', async t => {
   const local = make({ '/api/v1/candles': () => json(200, dayBars(40)) }).toss;
   const { base } = await relayUp(t, local);
