@@ -21,7 +21,7 @@ import { createAssetLog } from './assetlog.mjs';
 import { boardVsToss, holdingsFlow } from './insight.mjs';
 import { backtest, checkSettings } from './backtest.mjs';
 import { computeLevels, chartData } from './levels.mjs';
-import { computeStyles } from './styles.mjs';
+import { computeStyles, channelOverlay } from './styles.mjs';
 import { createToss, isKrSymbol, tossFailure } from './toss.mjs';
 import { createTossRouter, relayUrl, validRelayToken } from './toss-remote.mjs';
 import { marketSnapshot } from './market.mjs';
@@ -389,7 +389,7 @@ export function createApp({ port, fetchFn = fetch, env = process.env, now = () =
           }
           if (part === 'levels') { // rule-based entry / stop / range lines on Toss's daily bars: market data only, nothing of the account is read and nothing is ordered
             const h = await toss.dailyHistory({ symbol: url.searchParams.get('symbol') ?? '' });
-            try { return json(res, 200, { available: true, ok: true, symbol: h.symbol, currency: h.currency, partial: h.partial === true, ...computeLevels(h.candles), chart: chartData(h.candles, Infinity) }); }
+            try { return json(res, 200, { available: true, ok: true, symbol: h.symbol, currency: h.currency, partial: h.partial === true, ...computeLevels(h.candles), chart: chartData(h.candles, Infinity), channels: { 5: channelOverlay(h.candles, 5), 10: channelOverlay(h.candles, 10) } }); }
             catch (e) { return json(res, 200, { available: true, ok: false, kind: 'other', error: e.message }); } // too little history: a plain sentence, not a crash
           }
           if (part === 'styles') { // well-known investors' published price / volume rules checked on Toss's daily bars: market data only, nothing of the account is read and nothing is ordered

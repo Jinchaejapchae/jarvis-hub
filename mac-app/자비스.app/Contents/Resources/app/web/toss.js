@@ -10,7 +10,7 @@ const EVENT_TEXT = { PENDING: '접수', PARTIAL_FILL: '부분 체결', FILL: '�
 const SIDE_TEXT = { BUY: '매수', SELL: '매도' };
 let tossHas = true, tossGone = false, tossAcct = null, tossLive = null;
 let lvSym = null, lvData = null, lvSeq = 0, lvVer = 0, lvKey = '';
-let lvTab = 'chart', lvFitPending = false, lvStyles = null, lvLiveOn = false, lvChart = null, lvSeries = null, lvMa = {}, lvLines = [], lvBars = [], lvHz = 'short'; // the chart in the 종목 분석 panel (declared early: the mask switch below redraws its lines) // 종목 분석: the holding that was clicked, the answer for it, and a counter that throws old answers away
+let lvTab = 'chart', lvFitPending = false, lvStyles = null, lvLiveOn = false, lvChart = null, lvSeries = null, lvCh = null, lvChK = 5, lvZoomed = false, lvMa = {}, lvLines = [], lvBars = [], lvHz = 'short'; // the chart in the 종목 분석 panel (declared early: the mask switch below redraws its lines) // 종목 분석: the holding that was clicked, the answer for it, and a counter that throws old answers away
 let histAt = 0, histPts = null; // the 자산 추이 cache (declared early: the mask switch below can redraw it)
 let tossIns = null; // the last 수급 연결 answer (the home summary mentions my names in the ranking)
 let tossGen = 0; // bumped when the key is saved or deleted: answers that were already on their way are thrown away
@@ -503,7 +503,7 @@ function lvApplyTheme() {
 }
 function destroyLvChart() {
   if (lvChart) { try { lvChart.remove(); } catch { /* already gone */ } }
-  lvChart = lvSeries = null; lvMa = {}; lvLines = []; lvBars = [];
+  lvChart = lvSeries = lvCh = null; lvZoomed = false; $('tlv-chzoom').textContent = '채널 구간 확대'; lvMa = {}; lvLines = []; lvBars = [];
   $('tlv-chartbox').hidden = true; lvLiveOn = false; $('tlv-live').textContent = '';
 }
 function buildLvChart(d) {
@@ -521,10 +521,39 @@ function buildLvChart(d) {
     const pts = []; (d.chart.sma?.[n] ?? []).forEach((v, i) => { if (fin(v) && d.chart.bars[i]) pts.push({ time: d.chart.bars[i].t, value: v }); });
     line.setData(pts); lvMa[n] = line;
   }
-  lvApplyTheme(); drawLvLines();
+  lvApplyTheme(); drawLvLines(); drawLvChannel(d);
   lvFitPending = lvTab !== 'chart'; if (!lvFitPending) lvChart.timeScale().fitContent(); // the whole history Toss gave, from its first bar to the latest close
   lvLiveOn = false; lvNote();
 }
+// the parallel channel (server/styles.mjs channelOverlay): the same lines the 평행 채널 rules use today, drawn from the first swing high to the latest bar
+const LV_CH = '#ff8c00';
+function drawLvChannel(d = lvData) {
+  if (!lvChart) return;
+  if (lvCh) { for (const s of lvCh.series) { try { lvChart.removeSeries(s); } catch { /* already gone */ } } try { lvCh.markers.detach(); } catch { /* already gone */ } }
+  lvCh = null;
+  const c = d?.channels?.[lvChK], on = $('tlv-ch').checked, note = $('tlv-chnote'); note.textContent = '';
+  if (!c) { if (on) note.textContent = `스윙 ${lvChK}봉으로 만들어지는 채널이 지금은 없습니다(최근 150봉 안에 확인된 스윙 고점이 2개 미만).`; return; }
+  if (c.offscale) { if (on) note.textContent = '채널 선이 가격 0 이하로 내려가 그리지 않았습니다.'; return; }
+  const L = LightweightCharts, mk = (pts, style) => { const s = lvChart.addSeries(L.LineSeries, { color: LV_CH, lineWidth: 2, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: on });
+    s.setData(pts.map(p => ({ time: p.t, value: p.v }))); return s; };
+  const series = [mk(c.upper, L.LineStyle.Solid), mk(c.mid, L.LineStyle.Dashed), mk(c.lower, L.LineStyle.Solid)];
+  const markers = L.createSeriesMarkers(lvSeries, on ? [{ time: c.p1.t, position: 'aboveBar', shape: 'circle', color: LV_CH, text: '고점1' }, { time: c.p2.t, position: 'aboveBar', shape: 'circle', color: LV_CH, text: '고점2' }] : []);
+  lvCh = { series, markers, c };
+  if (on) note.textContent = `채널(스윙 ${c.K}봉): 두 고점 ${c.p1.t} · ${c.p2.t}를 지나는 위쪽 선과 평행한 아래쪽 선${c.above ? ' · 오늘 종가는 위쪽 선 위' : ''}. 영상의 눈대중 선이 아니라 이 프로그램이 정한 규칙입니다.`;
+}
+$('tlv-ch').addEventListener('change', () => drawLvChannel());
+$('tlv-chzoom').addEventListener('click', () => { // from a little before the first swing high to the latest bar; pressed again: the whole history
+  if (!lvChart) return;
+  if (!lvZoomed && lvCh?.c?.p1 && lvBars.length) {
+    const i = lvBars.findIndex(b => b.t === lvCh.c.p1.t), from = lvBars[Math.max(0, i - 10)].t;
+    lvChart.timeScale().setVisibleRange({ from, to: lvBars.at(-1).t }); lvZoomed = true; $('tlv-chzoom').textContent = '전체 기간 보기';
+  } else { lvChart.timeScale().fitContent(); lvZoomed = false; $('tlv-chzoom').textContent = '채널 구간 확대'; }
+});
+for (const b of document.querySelectorAll('#tlv-chk button')) b.addEventListener('click', () => {
+  lvChK = Number(b.dataset.k);
+  for (const o of document.querySelectorAll('#tlv-chk button')) { o.classList.toggle('on', o === b); o.setAttribute('aria-pressed', String(o === b)); }
+  drawLvChannel();
+});
 const lvNote = () => { const n = lvBars.length; $('tlv-live').textContent = n ? `· ${lvBars[0].t} ~ ${lvBars.at(-1).t} (토스가 준 일봉 ${n}개)${lvLiveOn ? ' · 오늘 봉에 실시간 가격 반영 중' : ''}` : ''; };
 // the dotted lines on the chart are the numbers of the table, for the horizon picked above the chart; my own average price is left out while 금액 가리기 is on
 function drawLvLines() {
