@@ -385,6 +385,11 @@ test('rangeOverlay by hand: base line through the lowest low and the highest hig
   let up = 0, dn = 0; for (let k = 5; k <= last; k++) { up = Math.max(up, rows[k][1] - line(k)); dn = Math.min(dn, rows[k][2] - line(k)); }
   const gap = up >= -dn ? up : dn; assert.equal(o.side, 'below'); assert.equal(gap, -87); near(o.gap, Math.abs(gap), 'gap'); near(o.parallel[1].v - o.base[1].v, gap, 'parallel offset at the last bar'); near(o.parallel[0].v - o.base[0].v, gap, 'parallel stays parallel');
 });
+test('rangeOverlay fib: parallels at 0.382 / 0.5 / 0.618 of the way from the base line to the outer parallel', () => {
+  const o = rangeOverlay(mk(rangeRows())); // gap -87 (below), base at the last bar 282
+  assert.deepEqual(o.fib.map(f => f.r), [0.382, 0.5, 0.618]);
+  for (const f of o.fib) { near(f.line[1].v - o.base[1].v, -87 * f.r, `fib ${f.r} at the last bar`); near(f.line[0].v - o.base[0].v, -87 * f.r, `fib ${f.r} at the start`); assert.deepEqual(f.line.map(p => p.t), o.base.map(p => p.t)); }
+});
 test('rangeOverlay: falling when the high comes first, parallel on the side that strays most, null for one bar or the same bar, offscale below zero', () => {
   const rows = []; for (let i = 0; i < 30; i++) rows.push([100, 101, 99, 100]); rows[3] = [100, 150, 99, 100]; rows[20] = [100, 101, 60, 65];
   const o = rangeOverlay(mk(rows)); assert.equal(o.rising, false); assert.equal(o.hi.t, day(3)); assert.equal(o.lo.t, day(20)); // line from (3,150) to (20,60), slope -90/17
