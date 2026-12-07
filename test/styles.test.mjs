@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeStyles, simulate, RULES, COST_BP } from '../server/styles.mjs';
+import { computeStyles, simulate, RULES, COST_BP, channelOverlay } from '../server/styles.mjs';
 
 const K = COST_BP / 10_000;
 const near = (a, b, why) => assert.ok(Math.abs(a - b) < 1e-9, `${why}: ${a} vs ${b}`);
@@ -318,4 +318,28 @@ test('channel: with no confirmed swing highs there is no channel and no signal; 
 });
 test('channel rules say they are the program\'s own definition', () => {
   for (const k of ['channel5', 'channel10']) assert.match(rule(k).source, /구현/);
+});
+
+test('channelOverlay by hand: the lines a chart draws are the rule\'s lines at the last bar (upper through 120 and 130, lower 35 below, mid between)', () => {
+  const rows = mk(chanBars()), o = channelOverlay(rows, 5), last = rows.length - 1;
+  assert.equal(o.K, 5); assert.deepEqual(o.p1, { t: day(10), h: 120 }); assert.deepEqual(o.p2, { t: day(20), h: 130 });
+  const up = 120 + (last - 10); // slope 1 per bar
+  assert.deepEqual(o.upper.map(p => p.t), [day(10), day(last)]); near(o.upper[0].v, 120, 'upper at the first peak'); near(o.upper[1].v, up, 'upper at the last bar');
+  near(o.lower[0].v, 120 - 35, 'lower at the first peak'); near(o.lower[1].v, up - 35, 'lower at the last bar'); near(o.mid[1].v, up - 17.5, 'mid at the last bar'); near(o.width, 35, 'width');
+  assert.equal(o.above, false);
+  const rows2 = chanBars(); rows2[69] = [180, 190, 179, 185]; assert.equal(channelOverlay(mk(rows2), 5).above, true);
+});
+test('channelOverlay is the same channel the rule reports: its last-bar values equal the rule levels one bar earlier in time', () => {
+  for (const seed of [5, 17, 41]) {
+    const bars = walk(seed * 7, 300), o = channelOverlay(bars, 10), st = computeStyles(bars).styles.find(x => x.key === 'channel10');
+    if (!o || o.offscale) continue; // (the next bar's line is one slope step further than the last bar's)
+    const slope = o.upper[1].v - o.upper[0].v, span = bars.findIndex(b => b.t === o.upper[1].t) - bars.findIndex(b => b.t === o.upper[0].t);
+    near(st.levels.trigger, o.upper[1].v + slope / span, `seed ${seed}: upper line one bar after the last`); near(st.levels.exit, o.lower[1].v + slope / span, `seed ${seed}: lower line`);
+  }
+});
+test('channelOverlay: null with no channel or too few bars, offscale for a line that runs to zero, and K is part of the answer', () => {
+  assert.equal(channelOverlay(mk(flat(80)), 5), null); assert.equal(channelOverlay(mk(flat(30)), 5), null);
+  const steep = []; for (let i = 0; i < 240; i++) steep.push([100, 101, 99, 100]); steep[100] = [100, 400, 99, 100]; steep[110] = [100, 200, 99, 100];
+  assert.deepEqual(channelOverlay(mk(steep), 5), { K: 5, offscale: true });
+  const w = walk(5 * 7, 300); assert.notDeepEqual(channelOverlay(w, 5), channelOverlay(w, 10));
 });

@@ -1227,6 +1227,7 @@ test('levels route: needs x-jarvis, only reads daily bars, returns numbers and d
   assert.equal(r.horizons[2].ok, false); assert.match(r.horizons[2].reason, /240개 이상 필요한데 200개뿐/); // long needs 240 bars: said in plain words, the other two still work
   assert.equal(r.chart.bars.length, 200); assert.deepEqual(Object.keys(r.chart.sma).sort(), ['20', '200', '60']); assert.ok(Object.values(r.chart.sma).every(a => a.length === 200)); // what the chart draws: the bars and the three averages, market data only
   assert.deepEqual(Object.keys(r.chart.bars[0]).sort(), ['c', 'h', 'l', 'o', 't']);
+  assert.deepEqual(Object.keys(r.channels).sort(), ['10', '5']); for (const c of Object.values(r.channels)) assert.ok(c === null || c.offscale === true || (c.upper.length === 2 && c.lower.length === 2 && c.p1.t < c.p2.t)); // the channel the chart draws, per swing size
   assert.ok(!text.includes(ACCOUNT_NO) && !text.includes(SECRET));
   assert.ok(srv.calls.filter(c => c.path === '/api/v1/candles').length >= 1);
   assert.equal(srv.calls.filter(c => c.method !== 'GET' && !/token/.test(c.path)).length, 0); // nothing but reads

@@ -165,6 +165,17 @@ export function simulate(bars, rule, costBp = COST_BP) {
   };
 }
 
+/** The parallel channel as known at the LAST bar, for drawing on the chart: the same channel the channel5 / channel10 rules use today.
+ *  null when there is none; { K, offscale: true } when a line runs to a price of zero or less. Lines run from the first swing high to the last bar. */
+export function channelOverlay(rows, K) {
+  const bars = cleanBars(rows), i = bars.length - 1;
+  if (bars.length < 62) return null;
+  const ch = channelAt(bars, i, K); if (!ch) return null;
+  if (!(Math.min(ch.lower(ch.p1), ch.lower(i)) > 0)) return { K, offscale: true };
+  const seg = f => [{ t: bars[ch.p1].t, v: f(ch.p1) }, { t: bars[i].t, v: f(i) }];
+  return { K, p1: { t: bars[ch.p1].t, h: ch.h1 }, p2: { t: bars[ch.p2].t, h: ch.h2 }, upper: seg(ch.upper), mid: seg(ch.mid), lower: seg(ch.lower), width: ch.width, above: bars[i].c > ch.upper(i) };
+}
+
 /** Throws a plain sentence when there is too little data for anything. Otherwise { asOf, price, styles[] }. */
 export function computeStyles(rows) {
   const bars = cleanBars(rows);
